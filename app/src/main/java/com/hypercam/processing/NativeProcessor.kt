@@ -2,6 +2,7 @@ package com.hypercam.processing
 
 import android.graphics.Bitmap
 import android.util.Log
+import java.nio.ByteBuffer
 
 /**
  * JNI bridge to `libhypercam-native.so` for high-speed C++ image processing.
@@ -41,6 +42,46 @@ object NativeProcessor {
     external fun nativeComputeEdgeMap(srcBitmap: Bitmap, dstBitmap: Bitmap, threshold: Float)
 
     external fun nativeBlendFrames(bitmaps: Array<Bitmap>, output: Bitmap)
+
+    external fun nativeYuv420ToRgba(
+        yBuffer: ByteBuffer,
+        uBuffer: ByteBuffer,
+        vBuffer: ByteBuffer,
+        yStride: Int,
+        uvStride: Int,
+        uvPixelStride: Int,
+        width: Int,
+        height: Int,
+        outBitmap: Bitmap
+    )
+
+    external fun nativeTemporalSpatialDenoise(
+        bitmaps: Array<Bitmap>,
+        output: Bitmap,
+        lumaStrength: Float,
+        chromaStrength: Float
+    )
+
+    external fun nativeApplyHyperOsToneAndColor(
+        bitmap: Bitmap,
+        hdrStrength: Float,
+        contrast: Float,
+        saturation: Float,
+        clarity: Float
+    )
+
+    external fun nativeApplyProgressiveBokeh(
+        bitmap: Bitmap,
+        depthMap: FloatArray,
+        depthW: Int,
+        depthH: Int,
+        subjMask: FloatArray,
+        maskW: Int,
+        maskH: Int,
+        focalDepth: Float,
+        blurStrength: Float,
+        ambientLightFactor: Float
+    )
 
     fun applyLutSafe(bitmap: Bitmap, lutData: FloatArray, lutSize: Int): Boolean {
         if (!isLoaded) return false
@@ -100,6 +141,85 @@ object NativeProcessor {
             true
         } catch (e: Throwable) {
             Log.e(TAG, "nativeBlendFrames failed", e)
+            false
+        }
+    }
+
+    fun yuv420ToRgbaSafe(
+        yBuffer: ByteBuffer,
+        uBuffer: ByteBuffer,
+        vBuffer: ByteBuffer,
+        yStride: Int,
+        uvStride: Int,
+        uvPixelStride: Int,
+        width: Int,
+        height: Int,
+        outBitmap: Bitmap
+    ): Boolean {
+        if (!isLoaded) return false
+        return try {
+            nativeYuv420ToRgba(yBuffer, uBuffer, vBuffer, yStride, uvStride, uvPixelStride, width, height, outBitmap)
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "nativeYuv420ToRgba failed", e)
+            false
+        }
+    }
+
+    fun temporalSpatialDenoiseSafe(
+        frames: Array<Bitmap>,
+        output: Bitmap,
+        lumaStrength: Float,
+        chromaStrength: Float
+    ): Boolean {
+        if (!isLoaded || frames.isEmpty()) return false
+        return try {
+            nativeTemporalSpatialDenoise(frames, output, lumaStrength, chromaStrength)
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "nativeTemporalSpatialDenoise failed", e)
+            false
+        }
+    }
+
+    fun applyHyperOsToneAndColorSafe(
+        bitmap: Bitmap,
+        hdrStrength: Float,
+        contrast: Float,
+        saturation: Float,
+        clarity: Float
+    ): Boolean {
+        if (!isLoaded) return false
+        return try {
+            nativeApplyHyperOsToneAndColor(bitmap, hdrStrength, contrast, saturation, clarity)
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "nativeApplyHyperOsToneAndColor failed", e)
+            false
+        }
+    }
+
+    fun applyProgressiveBokehSafe(
+        bitmap: Bitmap,
+        depthMap: FloatArray,
+        depthW: Int,
+        depthH: Int,
+        subjMask: FloatArray,
+        maskW: Int,
+        maskH: Int,
+        focalDepth: Float,
+        blurStrength: Float,
+        ambientLightFactor: Float
+    ): Boolean {
+        if (!isLoaded) return false
+        return try {
+            nativeApplyProgressiveBokeh(
+                bitmap, depthMap, depthW, depthH, subjMask, maskW, maskH,
+                focalDepth, blurStrength, ambientLightFactor
+            )
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "nativeApplyProgressiveBokeh failed", e)
             false
         }
     }

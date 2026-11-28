@@ -17,6 +17,8 @@ import android.os.HandlerThread
 import android.util.Log
 import android.util.Size
 import android.view.Surface
+import com.hypercam.processing.DepthMapData
+import com.hypercam.processing.NativeProcessor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +51,18 @@ class CameraEngine(private val context: Context) {
         private const val STATE_PICTURE_TAKEN = 4
     }
 
+    data class CapturedFramePayload(
+        val primaryBitmap: android.graphics.Bitmap? = null,
+        val extraBitmaps: List<android.graphics.Bitmap> = emptyList(),
+        val jpegBytes: ByteArray? = null,
+        val depthMap: DepthMapData? = null,
+        val rawImage: Image? = null,
+        val rawCharacteristics: CameraCharacteristics? = null,
+        val sensorOrientation: Int = 90,
+        val jpegOrientation: Int = 0,
+        val captureResult: CaptureResult? = null
+    )
+
     private val cameraManager: CameraManager by lazy {
         context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     }
@@ -57,6 +71,12 @@ class CameraEngine(private val context: Context) {
     private var captureSession: CameraCaptureSession? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
     private var imageReader: ImageReader? = null
+    private var depthImageReader: ImageReader? = null
+    private var rawImageReader: ImageReader? = null
+    private var stillCaptureFormat: Int = ImageFormat.JPEG
+    private var enableDepthStream: Boolean = false
+    private var enableRawStream: Boolean = false
+    private var burstFrameCount: Int = 1
     private var previewSurfaceTexture: SurfaceTexture? = null
     private var previewSurface: Surface? = null
 
@@ -88,12 +108,20 @@ class CameraEngine(private val context: Context) {
     // Callbacks
     var onPreviewFrame: ((Image) -> Unit)? = null
     var onPhotoCaptured: ((ByteArray, Int, CaptureResult?) -> Unit)? = null
+    var onPhotoPayloadCaptured: ((CapturedFramePayload) -> Unit)? = null
     var onError: ((String) -> Unit)? = null
     var onCameraOpened: ((CameraInfo) -> Unit)? = null
     var onCameraClosed: (() -> Unit)? = null
     var onFocusStateChanged: ((Boolean) -> Unit)? = null
 
     private var lastCaptureResult: TotalCaptureResult? = null
+    private val pendingBurstBitmaps = mutableListOf<android.graphics.Bitmap>()
+    private var pendingDepthMap: DepthMapData? = null
+    private var pendingRawImage: Image? = null
+    private var pendingJpegBytes: ByteArray? = null
+    private var expectedBurstFrames: Int = 1
+    private var pendingJpegOrientation: Int = 0
+    private var burstFinalizeRunnable: Runnable? = null
 
     /**
      * Enumerate all physical/logical cameras and start the background handler thread.
@@ -155,6 +183,19 @@ class CameraEngine(private val context: Context) {
         videoStabilizationEnabled = stabilizationEnabled
     }
 
+    fun setCapturePipelineOptions(
+        depthEnabled: Boolean,
+        rawEnabled: Boolean,
+        burstCount: Int = 3
+    ) {
+        enableDepthStream = depthEnabled
+        enableRawStream = rawEnabled
+        burstFrameCount = burstCount.coerceIn(1, 4)
+    }
+
+    fun getMaxNativeOutputSize(format: Int = ImageFormat.JPEG): Size? =
+        getSupportedOutputSizes(format).maxByOrNull { it.width.toLong() * it.height.toLong() }
+
     fun pauseSessionForVideo() {
         try {
             captureSession?.stopRepeating()
@@ -167,6 +208,12 @@ class CameraEngine(private val context: Context) {
     }
 
     fun getPreviewSurface(): Surface? = previewSurface
+
+    fun releasePreviewSurface() {
+        previewSurface?.release()
+        previewSurface = null
+        previewSurfaceTexture = null
+    }
 
     fun getSupportedOutputSizes(format: Int = ImageFormat.JPEG): List<Size> {
         val map = characteristics?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -287,25 +334,179 @@ class CameraEngine(private val context: Context) {
 
     private fun setupImageReader(requestedSize: Size?) {
         imageReader?.close()
-        val sizes = getSupportedOutputSizes(ImageFormat.JPEG)
-        val chosen = requestedSize?.takeIf { sizes.contains(it) }
-            ?: sizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
+        depthImageReader?.close()
+        depthImageReader = null
+        rawImageReader?.close()
+        rawImageReader = null
+
+        // Prefer JPEG at max native sensor resolution for reliable, freeze-free HAL ISP capture;
+        // use single-frame YUV_420_888 only when explicitly needed and <= 16MP.
+        stillCaptureFormat = ImageFormat.JPEG
+        val activeSizes = getSupportedOutputSizes(ImageFormat.JPEG)
+        val chosen = requestedSize?.takeIf { activeSizes.contains(it) }
+            ?: activeSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?: Size(4032, 3024)
 
-        imageReader = ImageReader.newInstance(chosen.width, chosen.height, ImageFormat.JPEG, 3).apply {
+        imageReader = ImageReader.newInstance(chosen.width, chosen.height, stillCaptureFormat, 3).apply {
             setOnImageAvailableListener({ reader ->
                 val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
                 try {
-                    val buffer = image.planes[0].buffer
-                    val bytes = ByteArray(buffer.remaining())
-                    buffer.get(bytes)
-                    onPhotoCaptured?.invoke(bytes, sensorOrientation, lastCaptureResult)
+                    if (stillCaptureFormat == ImageFormat.YUV_420_888) {
+                        val bmp = android.graphics.Bitmap.createBitmap(
+                            image.width,
+                            image.height,
+                            android.graphics.Bitmap.Config.ARGB_8888
+                        )
+                        val planes = image.planes
+                        val ok = NativeProcessor.yuv420ToRgbaSafe(
+                            yBuffer = planes[0].buffer,
+                            uBuffer = planes[1].buffer,
+                            vBuffer = planes[2].buffer,
+                            yStride = planes[0].rowStride,
+                            uvStride = planes[1].rowStride,
+                            uvPixelStride = planes[1].pixelStride,
+                            width = image.width,
+                            height = image.height,
+                            outBitmap = bmp
+                        )
+                        if (ok) {
+                            synchronized(pendingBurstBitmaps) {
+                                pendingBurstBitmaps.add(bmp)
+                                if (pendingBurstBitmaps.size >= expectedBurstFrames) {
+                                    finalizeCapturedPayload()
+                                }
+                            }
+                        } else {
+                            bmp.recycle()
+                        }
+                    } else {
+                        val buffer = image.planes[0].buffer
+                        val bytes = ByteArray(buffer.remaining())
+                        buffer.get(bytes)
+                        if (onPhotoPayloadCaptured != null) {
+                            pendingJpegBytes = bytes
+                            finalizeCapturedPayload()
+                        } else {
+                            onPhotoCaptured?.invoke(bytes, sensorOrientation, lastCaptureResult)
+                        }
+                    }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error reading captured image", e)
                 } finally {
                     image.close()
                 }
             }, backgroundHandler)
+        }
+
+        // Optional Camera2 DEPTH16 stream for hardware-accurate Portrait bokeh
+        if (enableDepthStream) {
+            val depthSizes = getSupportedOutputSizes(ImageFormat.DEPTH16)
+            val bestDepth = depthSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
+            if (bestDepth != null) {
+                depthImageReader = ImageReader.newInstance(bestDepth.width, bestDepth.height, ImageFormat.DEPTH16, 2).apply {
+                    setOnImageAvailableListener({ reader ->
+                        val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                        try {
+                            pendingDepthMap = parseDepth16Image(img)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse DEPTH16", e)
+                        } finally {
+                            img.close()
+                        }
+                    }, backgroundHandler)
+                }
+            }
+        }
+
+        // Optional RAW_SENSOR stream for DNG capture
+        if (enableRawStream && getCurrentCameraInfo()?.isRawSupported == true) {
+            val rawSizes = getSupportedOutputSizes(ImageFormat.RAW_SENSOR)
+            val bestRaw = rawSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
+            if (bestRaw != null) {
+                rawImageReader = ImageReader.newInstance(bestRaw.width, bestRaw.height, ImageFormat.RAW_SENSOR, 2).apply {
+                    setOnImageAvailableListener({ reader ->
+                        val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                        pendingRawImage?.close()
+                        pendingRawImage = img
+                    }, backgroundHandler)
+                }
+            }
+        }
+    }
+
+    private fun parseDepth16Image(image: Image): DepthMapData {
+        val w = image.width
+        val h = image.height
+        val plane = image.planes[0]
+        val buf = plane.buffer.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val rowStride = plane.rowStride
+        val depthMm = FloatArray(w * h)
+        val conf = FloatArray(w * h)
+        for (y in 0 until h) {
+            val rowBase = y * rowStride
+            for (x in 0 until w) {
+                val sample = buf.getShort(rowBase + x * 2).toInt() and 0xFFFF
+                val range = (sample and 0x1FFF).toFloat()
+                val rawConf = (sample ushr 13) and 0x7
+                val confidence = when (rawConf) {
+                    0 -> 1.0f
+                    1 -> 0.0f
+                    else -> (rawConf - 1) / 7.0f
+                }
+                depthMm[y * w + x] = range
+                conf[y * w + x] = confidence
+            }
+        }
+        return DepthMapData(w, h, depthMm, conf)
+    }
+
+    private fun finalizeCapturedPayload() {
+        burstFinalizeRunnable?.let { backgroundHandler?.removeCallbacks(it) }
+        burstFinalizeRunnable = null
+
+        val primary: android.graphics.Bitmap?
+        val extras: List<android.graphics.Bitmap>
+        synchronized(pendingBurstBitmaps) {
+            if (pendingBurstBitmaps.isNotEmpty()) {
+                primary = pendingBurstBitmaps.first()
+                extras = if (pendingBurstBitmaps.size > 1) pendingBurstBitmaps.drop(1) else emptyList()
+                pendingBurstBitmaps.clear()
+            } else {
+                primary = null
+                extras = emptyList()
+            }
+        }
+        val jpeg = pendingJpegBytes
+        pendingJpegBytes = null
+        val depth = pendingDepthMap
+        pendingDepthMap = null
+        val raw = pendingRawImage
+        pendingRawImage = null
+
+        if (primary == null && jpeg == null) {
+            raw?.close()
+            return
+        }
+
+        val payload = CapturedFramePayload(
+            primaryBitmap = primary,
+            extraBitmaps = extras,
+            jpegBytes = jpeg,
+            depthMap = depth,
+            rawImage = raw,
+            rawCharacteristics = characteristics,
+            sensorOrientation = sensorOrientation,
+            jpegOrientation = pendingJpegOrientation,
+            captureResult = lastCaptureResult
+        )
+        val cb = onPhotoPayloadCaptured
+        if (cb != null) {
+            cb.invoke(payload)
+        } else {
+            raw?.close()
+            primary?.recycle()
+            extras.forEach { it.recycle() }
+            if (jpeg != null) onPhotoCaptured?.invoke(jpeg, sensorOrientation, lastCaptureResult)
         }
     }
 
@@ -321,6 +522,10 @@ class CameraEngine(private val context: Context) {
             cameraDevice = null
             imageReader?.close()
             imageReader = null
+            depthImageReader?.close()
+            depthImageReader = null
+            rawImageReader?.close()
+            rawImageReader = null
             _isCameraOpen.value = false
             onCameraClosed?.invoke()
         } catch (e: InterruptedException) {
@@ -368,6 +573,10 @@ class CameraEngine(private val context: Context) {
         val device = cameraDevice ?: return
         val surface = previewSurface ?: return
         val readerSurface = imageReader?.surface ?: return
+        if (!surface.isValid || !readerSurface.isValid) {
+            Log.w(TAG, "Skipping preview session: surface is no longer valid")
+            return
+        }
 
         try {
             previewRequestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
@@ -387,11 +596,15 @@ class CameraEngine(private val context: Context) {
                 }
             }
 
+            val outputSurfaces = buildList {
+                add(surface)
+                add(readerSurface)
+                depthImageReader?.surface?.let { add(it) }
+                rawImageReader?.surface?.let { add(it) }
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val outputs = listOf(
-                    OutputConfiguration(surface),
-                    OutputConfiguration(readerSurface)
-                )
+                val outputs = outputSurfaces.map { OutputConfiguration(it) }
                 val sessionConfig = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
                     outputs,
@@ -401,11 +614,13 @@ class CameraEngine(private val context: Context) {
                 device.createCaptureSession(sessionConfig)
             } else {
                 @Suppress("DEPRECATION")
-                device.createCaptureSession(listOf(surface, readerSurface), stateCallback, backgroundHandler)
+                device.createCaptureSession(outputSurfaces, stateCallback, backgroundHandler)
             }
         } catch (e: CameraAccessException) {
             Log.e(TAG, "Failed to create preview session", e)
             onError?.invoke("Preview session error: ${e.message}")
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "Surface became invalid while creating preview session", e)
         }
     }
 
@@ -628,25 +843,63 @@ class CameraEngine(private val context: Context) {
         val readerSurface = imageReader?.surface ?: return
 
         try {
-            val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                addTarget(readerSurface)
-                applyConfigToBuilder(this, config, isStillCapture = true)
-                set(CaptureRequest.JPEG_QUALITY, 98.toByte())
-                set(CaptureRequest.JPEG_ORIENTATION, getJpegOrientation())
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    set(CaptureRequest.CONTROL_ENABLE_ZSL, true)
+            synchronized(pendingBurstBitmaps) {
+                pendingBurstBitmaps.forEach { it.recycle() }
+                pendingBurstBitmaps.clear()
+            }
+            pendingDepthMap = null
+            pendingRawImage?.close()
+            pendingRawImage = null
+            pendingJpegBytes = null
+            pendingJpegOrientation = getJpegOrientation()
+
+            val useBurst = (stillCaptureFormat == ImageFormat.YUV_420_888) &&
+                burstFrameCount > 1 &&
+                !config.isManualExposure
+            expectedBurstFrames = if (useBurst) burstFrameCount else 1
+
+            val requests = (0 until expectedBurstFrames).map {
+                device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                    addTarget(readerSurface)
+                    if (it == 0) {
+                        depthImageReader?.surface?.let { ds -> addTarget(ds) }
+                        rawImageReader?.surface?.let { rs -> addTarget(rs) }
+                    }
+                    applyConfigToBuilder(this, config, isStillCapture = true)
+                    if (stillCaptureFormat == ImageFormat.JPEG) {
+                        set(CaptureRequest.JPEG_QUALITY, 99.toByte())
+                        set(CaptureRequest.JPEG_ORIENTATION, pendingJpegOrientation)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        set(CaptureRequest.CONTROL_ENABLE_ZSL, true)
+                    }
+                }.build()
+            }
+
+            burstFinalizeRunnable?.let { backgroundHandler?.removeCallbacks(it) }
+            if (expectedBurstFrames > 1) {
+                val fallback = Runnable {
+                    synchronized(pendingBurstBitmaps) {
+                        if (pendingBurstBitmaps.isNotEmpty()) {
+                            finalizeCapturedPayload()
+                        }
+                    }
                 }
+                burstFinalizeRunnable = fallback
+                backgroundHandler?.postDelayed(fallback, 1600L)
             }
 
             session.stopRepeating()
-            session.capture(captureBuilder.build(), object : CameraCaptureSession.CaptureCallback() {
+            val stillCb = object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(
                     session: CameraCaptureSession,
                     request: CaptureRequest,
                     result: TotalCaptureResult
                 ) {
                     lastCaptureResult = result
-                    unlockFocus()
+                    if (requests.size == 1 || request == requests.last()) {
+                        unlockFocus()
+                    }
                 }
 
                 override fun onCaptureFailed(
@@ -655,10 +908,19 @@ class CameraEngine(private val context: Context) {
                     failure: CaptureFailure
                 ) {
                     Log.e(TAG, "Still capture failed: ${failure.reason}")
-                    onError?.invoke("Capture failed (reason ${failure.reason})")
-                    unlockFocus()
+                    if (request == requests.first()) {
+                        onError?.invoke("Capture failed (reason ${failure.reason})")
+                    }
+                    if (request == requests.last()) {
+                        unlockFocus()
+                    }
                 }
-            }, backgroundHandler)
+            }
+            if (requests.size > 1) {
+                session.captureBurst(requests, stillCb, backgroundHandler)
+            } else {
+                session.capture(requests.first(), stillCb, backgroundHandler)
+            }
         } catch (e: CameraAccessException) {
             Log.e(TAG, "captureStillPicture failed", e)
             onError?.invoke("Capture failed: ${e.message}")
@@ -739,9 +1001,9 @@ class CameraEngine(private val context: Context) {
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
         }
 
-        // Pipeline quality (High quality for still capture, Fast for smooth 60fps preview)
+        // Pipeline quality: use balanced ISP settings that avoid camera.provider HAL aborts on Tensor G2
         if (isStillCapture) {
-            builder.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+            builder.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
             builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
             builder.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
             builder.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)

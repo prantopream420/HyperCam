@@ -238,4 +238,122 @@ Java_com_hypercam_processing_NativeProcessor_nativeBlendFrames(
     LOGI("nativeBlendFrames complete");
 }
 
+// ---- nativeYuv420ToRgba ---------------------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeYuv420ToRgba(
+        JNIEnv* env, jobject /*thiz*/,
+        jobject yBuffer, jobject uBuffer, jobject vBuffer,
+        jint yStride, jint uvStride, jint uvPixelStride,
+        jint width, jint height, jobject outBitmap) {
+
+    const auto* yData = static_cast<const uint8_t*>(env->GetDirectBufferAddress(yBuffer));
+    const auto* uData = static_cast<const uint8_t*>(env->GetDirectBufferAddress(uBuffer));
+    const auto* vData = static_cast<const uint8_t*>(env->GetDirectBufferAddress(vBuffer));
+    if (!yData || !uData || !vData) {
+        LOGE("nativeYuv420ToRgba: non-direct ByteBuffer passed");
+        return;
+    }
+
+    hypercam::ImageBuffer outBuf{};
+    if (!lockBitmap(env, outBitmap, outBuf)) return;
+
+    hypercam::yuv420ToRgba(
+        yData, uData, vData,
+        static_cast<int>(yStride), static_cast<int>(uvStride), static_cast<int>(uvPixelStride),
+        static_cast<int>(width), static_cast<int>(height),
+        outBuf
+    );
+
+    unlockBitmap(env, outBitmap);
+}
+
+// ---- nativeTemporalSpatialDenoise -----------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeTemporalSpatialDenoise(
+        JNIEnv* env, jobject /*thiz*/,
+        jobjectArray bitmaps, jobject output,
+        jfloat lumaStrength, jfloat chromaStrength) {
+
+    jint count = env->GetArrayLength(bitmaps);
+    if (count <= 0) return;
+
+    hypercam::ImageBuffer outBuf{};
+    if (!lockBitmap(env, output, outBuf)) return;
+
+    std::vector<jobject> frameBitmaps(static_cast<size_t>(count));
+    std::vector<hypercam::ImageBuffer> frameBufs(static_cast<size_t>(count));
+    bool allLocked = true;
+
+    for (int i = 0; i < count; ++i) {
+        frameBitmaps[i] = env->GetObjectArrayElement(bitmaps, i);
+        if (!frameBitmaps[i] || !lockBitmap(env, frameBitmaps[i], frameBufs[i])) {
+            allLocked = false;
+            for (int j = 0; j < i; ++j) unlockBitmap(env, frameBitmaps[j]);
+            break;
+        }
+    }
+
+    if (allLocked) {
+        hypercam::temporalSpatialDenoise(
+            frameBufs.data(), count, outBuf,
+            static_cast<float>(lumaStrength), static_cast<float>(chromaStrength)
+        );
+        for (int i = 0; i < count; ++i) unlockBitmap(env, frameBitmaps[i]);
+    }
+
+    unlockBitmap(env, output);
+}
+
+// ---- nativeApplyHyperOsToneAndColor ---------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeApplyHyperOsToneAndColor(
+        JNIEnv* env, jobject /*thiz*/,
+        jobject bitmap,
+        jfloat hdrStrength, jfloat contrast, jfloat saturation, jfloat clarity) {
+
+    hypercam::ImageBuffer buf{};
+    if (!lockBitmap(env, bitmap, buf)) return;
+
+    hypercam::applyHyperOsToneAndColor(
+        buf,
+        static_cast<float>(hdrStrength),
+        static_cast<float>(contrast),
+        static_cast<float>(saturation),
+        static_cast<float>(clarity)
+    );
+
+    unlockBitmap(env, bitmap);
+}
+
+// ---- nativeApplyProgressiveBokeh ------------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeApplyProgressiveBokeh(
+        JNIEnv* env, jobject /*thiz*/,
+        jobject bitmap,
+        jfloatArray depthMap, jint depthW, jint depthH,
+        jfloatArray subjMask, jint maskW, jint maskH,
+        jfloat focalDepth, jfloat blurStrength, jfloat ambientLightFactor) {
+
+    hypercam::ImageBuffer buf{};
+    if (!lockBitmap(env, bitmap, buf)) return;
+
+    jfloat* dPtr = env->GetFloatArrayElements(depthMap, nullptr);
+    jfloat* mPtr = env->GetFloatArrayElements(subjMask, nullptr);
+
+    if (dPtr && mPtr) {
+        hypercam::applyProgressiveBokeh(
+            buf,
+            dPtr, static_cast<int>(depthW), static_cast<int>(depthH),
+            mPtr, static_cast<int>(maskW), static_cast<int>(maskH),
+            static_cast<float>(focalDepth),
+            static_cast<float>(blurStrength),
+            static_cast<float>(ambientLightFactor)
+        );
+    }
+
+    if (mPtr) env->ReleaseFloatArrayElements(subjMask, mPtr, JNI_ABORT);
+    if (dPtr) env->ReleaseFloatArrayElements(depthMap, dPtr, JNI_ABORT);
+    unlockBitmap(env, bitmap);
+}
+
 } // extern "C"

@@ -18,19 +18,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hypercam.ui.theme.*
 import java.util.Locale
+import kotlin.math.ln
+import kotlin.math.pow
 
 /**
- * HyperOS 4 pill-shaped zoom selector (1x, 2x, 5x) with expandable fine slider.
+ * HyperOS 4 pill-shaped zoom selector (0.5x, 1x, 2x, 5x) with expandable
+ * perceptual logarithmic slider that auto-expands during video recording.
  */
 @Composable
 fun ZoomControl(
     zoomLevel: Float,
     minZoom: Float = 1.0f,
     maxZoom: Float,
+    isRecording: Boolean = false,
     onZoomChanged: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showFineSlider by remember { mutableStateOf(false) }
+    val sliderVisible = (showFineSlider || isRecording) && maxZoom > minZoom
 
     val presets = remember(minZoom, maxZoom) {
         buildList {
@@ -41,24 +46,50 @@ fun ZoomControl(
         }
     }
 
+    val safeMin = minZoom.coerceAtLeast(0.1f)
+    val safeMax = maxZoom.coerceAtLeast(safeMin + 0.1f)
+    val ratio = safeMax / safeMin
+    val clampedZoom = zoomLevel.coerceIn(safeMin, safeMax)
+    val normalizedSlider = (ln(clampedZoom / safeMin) / ln(ratio)).coerceIn(0f, 1f)
+
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        AnimatedVisibility(visible = showFineSlider && maxZoom > minZoom) {
-            Slider(
-                value = zoomLevel.coerceIn(minZoom, maxZoom.coerceAtLeast(minZoom + 0.1f)),
-                onValueChange = onZoomChanged,
-                valueRange = minZoom..maxZoom.coerceAtLeast(minZoom + 0.1f),
-                colors = SliderDefaults.colors(
-                    thumbColor = LeicaAmber,
-                    activeTrackColor = LeicaAmber,
-                    inactiveTrackColor = HyperCamSurfaceVariant
-                ),
+        AnimatedVisibility(visible = sliderVisible) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .width(220.dp)
-                    .padding(bottom = 6.dp)
-            )
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(OverlayDark)
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = String.format(Locale.US, "%.1f×", clampedZoom),
+                    color = LeicaAmber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.width(38.dp)
+                )
+                Slider(
+                    value = normalizedSlider,
+                    onValueChange = { t ->
+                        val newZoom = safeMin * ratio.pow(t)
+                        onZoomChanged(newZoom.coerceIn(safeMin, safeMax))
+                    },
+                    valueRange = 0f..1f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = LeicaAmber,
+                        activeTrackColor = LeicaAmber,
+                        inactiveTrackColor = HyperCamSurfaceVariant
+                    ),
+                    modifier = Modifier.width(190.dp)
+                )
+            }
+        }
+
+        if (sliderVisible) {
+            Spacer(modifier = Modifier.height(6.dp))
         }
 
         Row(

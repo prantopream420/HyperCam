@@ -50,6 +50,38 @@ void blendFrames(ImageBuffer* frames, int count, ImageBuffer& output);
 
 void computeEdgeMap(const ImageBuffer& img, ImageBuffer& edges, float threshold);
 
+void yuv420ToRgba(
+    const uint8_t* yData, const uint8_t* uData, const uint8_t* vData,
+    int yStride, int uvStride, int uvPixelStride,
+    int width, int height,
+    ImageBuffer& outRgba
+);
+
+void temporalSpatialDenoise(
+    ImageBuffer* frames,
+    int count,
+    ImageBuffer& output,
+    float lumaStrength,
+    float chromaStrength
+);
+
+void applyHyperOsToneAndColor(
+    ImageBuffer& img,
+    float hdrStrength,
+    float contrast,
+    float saturation,
+    float clarity
+);
+
+void applyProgressiveBokeh(
+    ImageBuffer& img,
+    const float* depthMap, int depthW, int depthH,
+    const float* subjMask, int maskW, int maskH,
+    float focalDepth,
+    float blurStrength,
+    float ambientLightFactor
+);
+
 } // namespace hypercam
 
 #endif // HYPERCAM_IMAGE_PROCESSOR_H

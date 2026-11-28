@@ -1,5 +1,6 @@
 package com.hypercam.ui.screens
 
+import android.app.Activity
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -10,6 +11,8 @@ import android.os.Build
 import android.util.Size
 import android.view.TextureView
 import android.view.View
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -39,6 +42,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,18 +99,34 @@ fun CameraScreen(
     val flashTrigger by viewModel.flashOverlayTrigger.collectAsState()
 
     var showFilters by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showGalleryViewer by remember { mutableStateOf(false) }
+    var lastBackPressTimeMs by remember { mutableLongStateOf(0L) }
     var focusRingPoint by remember { mutableStateOf<Offset?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+    val context = LocalContext.current
 
-    if (showSettings) {
-        SettingsScreen(
-            settings = settings,
-            onUpdateSettings = { viewModel.updateSettings(it) },
-            onBack = { showSettings = false }
-        )
-        return
+    // System back / predictive back navigation:
+    // 1. Sub-screens & menus always return to the immediate previous screen / viewfinder.
+    // 2. Root viewfinder requires a double-back within 2s with a toast confirmation.
+    BackHandler {
+        when {
+            showSettings -> showSettings = false
+            showGalleryViewer -> showGalleryViewer = false
+            showFilters -> showFilters = false
+            showMoreMenu -> showMoreMenu = false
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressTimeMs < 2000L) {
+                    (context as? Activity)?.finish()
+                } else {
+                    lastBackPressTimeMs = now
+                    Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -176,7 +196,7 @@ fun CameraScreen(
         while (true) {
             val tv = textureViewRef
             if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                val frame = tv.getBitmap(240, 320)
+                val frame = tv.getBitmap(180, 240)
                 if (frame != null) {
                     viewModel.processPortraitPreviewFrame(frame)
                 }
@@ -201,6 +221,8 @@ fun CameraScreen(
         else -> Modifier.fillMaxSize()
     }
 
+    val currentZoomState by rememberUpdatedState(zoomLevel)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -211,10 +233,10 @@ fun CameraScreen(
             modifier = viewfinderModifier
                 .align(Alignment.Center)
                 .clipToBounds()
-                .pointerInput(currentCameraInfo, zoomLevel) {
+                .pointerInput(currentCameraInfo) {
                     detectTransformGestures { _, _, zoom, _ ->
                         if (zoom != 1f) {
-                            viewModel.setZoom(zoomLevel * zoom)
+                            viewModel.setZoom(currentZoomState * zoom)
                         }
                     }
                 }
@@ -236,6 +258,13 @@ fun CameraScreen(
                 factory = { ctx ->
                     TextureView(ctx).apply {
                         textureViewRef = this
+                        addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                            val w = right - left
+                            val h = bottom - top
+                            if (w > 0 && h > 0 && (w != (oldRight - oldLeft) || h != (oldBottom - oldTop))) {
+                                applyPreviewTransform(this, w, h, previewSize)
+                            }
+                        }
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                             override fun onSurfaceTextureAvailable(
                                 surface: SurfaceTexture,
@@ -255,7 +284,7 @@ fun CameraScreen(
                             }
 
                             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                                viewModel.pauseCamera()
+                                viewModel.onSurfaceDestroyed()
                                 return true
                             }
 
@@ -343,7 +372,12 @@ fun CameraScreen(
             onGridCycle = { viewModel.cycleGrid() },
             onWatermarkToggle = { viewModel.toggleWatermark() },
             onFocusPeakingToggle = { viewModel.toggleFocusPeaking() },
-            onOpenSettings = { showSettings = true },
+            onOpenSettings = {
+                showMoreMenu = false
+                showSettings = true
+            },
+            expanded = showMoreMenu,
+            onExpandedChange = { showMoreMenu = it },
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
@@ -434,6 +468,7 @@ fun CameraScreen(
                     zoomLevel = zoomLevel,
                     minZoom = currentCameraInfo?.minZoom ?: 1.0f,
                     maxZoom = currentCameraInfo?.maxZoom ?: 8.0f,
+                    isRecording = isRecording,
                     onZoomChanged = { viewModel.setZoom(it) }
                 )
                 Spacer(modifier = Modifier.width(12.dp))
@@ -497,7 +532,8 @@ fun CameraScreen(
             ) {
                 GalleryPreview(
                     lastMediaUri = lastCapturedUri,
-                    galleryOption = settings.defaultGallery
+                    galleryOption = settings.defaultGallery,
+                    onClick = { showGalleryViewer = true }
                 )
 
                 ShutterButton(
@@ -521,6 +557,21 @@ fun CameraScreen(
                     )
                 }
             }
+        }
+
+        // Full-screen overlays kept above viewfinder so TextureView surface stays alive
+        if (showSettings) {
+            SettingsScreen(
+                settings = settings,
+                onUpdateSettings = { viewModel.updateSettings(it) },
+                onBack = { showSettings = false }
+            )
+        } else if (showGalleryViewer) {
+            MediaViewerScreen(
+                mediaUri = lastCapturedUri,
+                galleryOption = settings.defaultGallery,
+                onBack = { showGalleryViewer = false }
+            )
         }
     }
 }

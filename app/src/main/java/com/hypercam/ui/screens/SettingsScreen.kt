@@ -1,5 +1,6 @@
 package com.hypercam.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -27,6 +28,8 @@ fun SettingsScreen(
     onUpdateSettings: ((CameraSettings) -> CameraSettings) -> Unit,
     onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -79,9 +82,9 @@ fun SettingsScreen(
                         value = "${settings.jpegQuality}%",
                         onClick = {
                             val next = when (settings.jpegQuality) {
-                                90 -> 96
-                                96 -> 100
-                                else -> 90
+                                98 -> 100
+                                100 -> 96
+                                else -> 98
                             }
                             onUpdateSettings { it.copy(jpegQuality = next) }
                         }
@@ -199,7 +202,7 @@ fun SettingsScreen(
 
             item {
                 Text(
-                    text = "HyperCam v1.1.0  •  Saved to DCIM/HyperCam",
+                    text = "HyperCam v1.2.1  •  Saved to DCIM/HyperCam",
                     color = TextSecondary,
                     fontSize = 12.sp,
                     modifier = Modifier

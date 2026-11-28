@@ -33,6 +33,7 @@
         android:theme="@style/Theme.HyperCam"
         android:hardwareAccelerated="true"
         android:largeHeap="true"
+        android:enableOnBackInvokedCallback="true"
         tools:targetApi="35">
 
         <activity

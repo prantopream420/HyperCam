@@ -33,6 +33,7 @@ import com.hypercam.ui.theme.TextSecondary
 fun GalleryPreview(
     lastMediaUri: Uri?,
     galleryOption: GalleryAppOption = GalleryAppOption.SYSTEM_DEFAULT,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -44,6 +45,10 @@ fun GalleryPreview(
             .background(HyperCamSurfaceVariant)
             .border(1.5.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
             .clickable {
+                if (onClick != null) {
+                    onClick()
+                    return@clickable
+                }
                 val baseIntent = if (lastMediaUri != null) {
                     val mime = context.contentResolver.getType(lastMediaUri)
                         ?: if (lastMediaUri.toString().contains("video")) "video/*" else "image/*"

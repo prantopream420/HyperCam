@@ -457,4 +457,340 @@ void computeEdgeMap(const ImageBuffer& img, ImageBuffer& edges,
     }
 }
 
+// ──────────────────── 9. yuv420ToRgba ──────────────────────
+
+void yuv420ToRgba(
+    const uint8_t* yData, const uint8_t* uData, const uint8_t* vData,
+    int yStride, int uvStride, int uvPixelStride,
+    int width, int height,
+    ImageBuffer& outRgba
+) {
+    if (!yData || !uData || !vData || !outRgba.data) return;
+    const int w = std::min(width, outRgba.width);
+    const int h = std::min(height, outRgba.height);
+
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* yRow = yData + y * yStride;
+        const int uvY = y >> 1;
+        const uint8_t* uRow = uData + uvY * uvStride;
+        const uint8_t* vRow = vData + uvY * uvStride;
+        uint8_t* dstRow = outRgba.data + y * outRgba.stride;
+
+        for (int x = 0; x < w; ++x) {
+            const int uvX = (x >> 1) * uvPixelStride;
+            const float yVal = static_cast<float>(yRow[x]);
+            const float uVal = static_cast<float>(uRow[uvX]) - 128.0f;
+            const float vVal = static_cast<float>(vRow[uvX]) - 128.0f;
+
+            const float r = yVal + 1.402f * vVal;
+            const float g = yVal - 0.344136f * uVal - 0.714136f * vVal;
+            const float b = yVal + 1.772f * uVal;
+
+            uint8_t* px = dstRow + x * 4;
+            px[0] = to_u8(r);
+            px[1] = to_u8(g);
+            px[2] = to_u8(b);
+            px[3] = 255;
+        }
+    }
+}
+
+// ──────────────────── 10. temporalSpatialDenoise ───────────
+
+void temporalSpatialDenoise(
+    ImageBuffer* frames,
+    int count,
+    ImageBuffer& output,
+    float lumaStrength,
+    float chromaStrength
+) {
+    if (!frames || count <= 0 || !output.data) return;
+
+    const int w = output.width;
+    const int h = output.height;
+    const size_t nPx = static_cast<size_t>(w) * h;
+
+    // 1. Motion-adaptive multi-frame temporal fusion
+    if (count == 1) {
+        if (frames[0].data != output.data) {
+            for (int y = 0; y < h; ++y) {
+                std::memcpy(output.data + y * output.stride,
+                            frames[0].data + y * frames[0].stride,
+                            static_cast<size_t>(w) * 4);
+            }
+        }
+    } else {
+        const float invThresh2 = 1.0f / (38.0f * 38.0f);
+        for (int y = 0; y < h; ++y) {
+            const uint8_t* refRow = frames[0].data + y * frames[0].stride;
+            uint8_t* outRow = output.data + y * output.stride;
+            for (int x = 0; x < w; ++x) {
+                const uint8_t* rPx = refRow + x * 4;
+                float r0 = from_u8(rPx[0]);
+                float g0 = from_u8(rPx[1]);
+                float b0 = from_u8(rPx[2]);
+
+                float sumR = r0, sumG = g0, sumB = b0, wSum = 1.0f;
+                for (int k = 1; k < count; ++k) {
+                    const uint8_t* kPx = frames[k].data + y * frames[k].stride + x * 4;
+                    float rk = from_u8(kPx[0]);
+                    float gk = from_u8(kPx[1]);
+                    float bk = from_u8(kPx[2]);
+                    float diff = (std::abs(rk - r0) + std::abs(gk - g0) + std::abs(bk - b0)) * 0.3333f;
+                    float wt = 1.0f / (1.0f + diff * diff * invThresh2);
+                    sumR += rk * wt;
+                    sumG += gk * wt;
+                    sumB += bk * wt;
+                    wSum += wt;
+                }
+                uint8_t* oPx = outRow + x * 4;
+                oPx[0] = to_u8(sumR / wSum);
+                oPx[1] = to_u8(sumG / wSum);
+                oPx[2] = to_u8(sumB / wSum);
+                oPx[3] = 255;
+            }
+        }
+    }
+
+    // Skip heavy spatial pass on ultra-high-res (>20MP) or low-ISO frames to keep capture fast & memory-safe
+    if ((lumaStrength <= 0.10f && chromaStrength <= 0.18f) || nPx > 20000000) return;
+
+    // 2. Fast 3x3 edge-preserving bilateral filter with precomputed range LUT (no giant float buffers)
+    const size_t bufSize = static_cast<size_t>(h) * output.stride;
+    std::vector<uint8_t> copy(output.data, output.data + bufSize);
+
+    const float sigmaR = 10.0f + std::max(lumaStrength, chromaStrength) * 32.0f;
+    const float invSigmaR2 = -0.5f / (sigmaR * sigmaR);
+    float rangeLut[256 * 3];
+    for (int d = 0; d < 256 * 3; ++d) {
+        rangeLut[d] = std::exp(static_cast<float>(d * d) * invSigmaR2 * 0.111f);
+    }
+
+    for (int y = 0; y < h; ++y) {
+        uint8_t* outRow = output.data + y * output.stride;
+        for (int x = 0; x < w; ++x) {
+            const uint8_t* cPx = copy.data() + y * output.stride + x * 4;
+            const int cR = cPx[0], cG = cPx[1], cB = cPx[2];
+            float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f, wSum = 0.0f;
+
+            for (int dy = -1; dy <= 1; ++dy) {
+                int ny = std::min(std::max(y + dy, 0), h - 1);
+                const uint8_t* nRow = copy.data() + ny * output.stride;
+                for (int dx = -1; dx <= 1; ++dx) {
+                    int nx = std::min(std::max(x + dx, 0), w - 1);
+                    const uint8_t* nPx = nRow + nx * 4;
+                    int diff = std::abs(static_cast<int>(nPx[0]) - cR)
+                             + std::abs(static_cast<int>(nPx[1]) - cG)
+                             + std::abs(static_cast<int>(nPx[2]) - cB);
+                    float wt = rangeLut[std::min(diff, 767)];
+                    sumR += nPx[0] * wt;
+                    sumG += nPx[1] * wt;
+                    sumB += nPx[2] * wt;
+                    wSum += wt;
+                }
+            }
+            uint8_t* oPx = outRow + x * 4;
+            oPx[0] = to_u8(sumR / wSum);
+            oPx[1] = to_u8(sumG / wSum);
+            oPx[2] = to_u8(sumB / wSum);
+        }
+    }
+}
+
+// ──────────────────── 11. applyHyperOsToneAndColor ─────────
+
+void applyHyperOsToneAndColor(
+    ImageBuffer& img,
+    float hdrStrength,
+    float contrast,
+    float saturation,
+    float clarity
+) {
+    if (!img.data) return;
+    const int w = img.width;
+    const int h = img.height;
+
+    // Gentle halo-free clarity pass (midtone-weighted, clamped high-pass) only when <= 20MP
+    const bool doClarity = (clarity > 0.01f) && (static_cast<size_t>(w) * h <= 20000000);
+    std::vector<uint8_t> origCopy;
+    if (doClarity) {
+        const size_t bufSize = static_cast<size_t>(h) * img.stride;
+        origCopy.assign(img.data, img.data + bufSize);
+    }
+
+    const float highlightShoulder = 0.74f;
+    const float rollGain = 0.65f + clampf(hdrStrength, 0.0f, 1.0f) * 0.9f;
+
+    for (int y = 0; y < h; ++y) {
+        uint8_t* row = img.data + y * img.stride;
+        for (int x = 0; x < w; ++x) {
+            uint8_t* px = row + x * 4;
+            float r = from_u8(px[0]) / 255.0f;
+            float g = from_u8(px[1]) / 255.0f;
+            float b = from_u8(px[2]) / 255.0f;
+
+            // Optional halo-free micro-clarity
+            if (doClarity) {
+                float blurR = 0.0f, blurG = 0.0f, blurB = 0.0f;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    int ny = std::min(std::max(y + dy, 0), h - 1);
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        int nx = std::min(std::max(x + dx, 0), w - 1);
+                        const uint8_t* nPx = origCopy.data() + ny * img.stride + nx * 4;
+                        blurR += from_u8(nPx[0]);
+                        blurG += from_u8(nPx[1]);
+                        blurB += from_u8(nPx[2]);
+                    }
+                }
+                blurR /= (9.0f * 255.0f);
+                blurG /= (9.0f * 255.0f);
+                blurB /= (9.0f * 255.0f);
+                // Clamp high-pass delta to prevent Pixel-style edge halos
+                float dR = clampf(r - blurR, -0.045f, 0.045f) * clarity;
+                float dG = clampf(g - blurG, -0.045f, 0.045f) * clarity;
+                float dB = clampf(b - blurB, -0.045f, 0.045f) * clarity;
+                r = clampf(r + dR, 0.0f, 1.0f);
+                g = clampf(g + dG, 0.0f, 1.0f);
+                b = clampf(b + dB, 0.0f, 1.0f);
+            }
+
+            float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+            // HyperOS HDR shadow lift + filmic highlight shoulder roll-off
+            float targetLum = lum;
+            if (hdrStrength > 0.0f) {
+                float shadowLift = hdrStrength * 0.13f * std::pow(1.0f - lum, 2.5f);
+                targetLum = clampf(targetLum + shadowLift, 0.0f, 1.0f);
+            }
+            if (targetLum > highlightShoulder) {
+                float excess = targetLum - highlightShoulder;
+                targetLum = highlightShoulder + excess / (1.0f + rollGain * excess * 2.4f);
+            }
+            // S-curve contrast around 0.5
+            if (contrast != 1.0f) {
+                targetLum = clampf((targetLum - 0.5f) * contrast + 0.5f, 0.0f, 1.0f);
+            }
+
+            float lumScale = (lum > 0.001f) ? (targetLum / lum) : 1.0f;
+            r = clampf(r * lumScale, 0.0f, 1.0f);
+            g = clampf(g * lumScale, 0.0f, 1.0f);
+            b = clampf(b * lumScale, 0.0f, 1.0f);
+
+            // HyperOS rich color saturation with natural skin-tone protection
+            float newLum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            float isSkin = (r > g && g > b && (r - g) > 0.04f && (r - b) < 0.45f) ? 0.45f : 1.0f;
+            float effSat = 1.0f + (saturation - 1.0f) * isSkin;
+            r = clampf(newLum + effSat * (r - newLum), 0.0f, 1.0f);
+            g = clampf(newLum + effSat * (g - newLum), 0.0f, 1.0f);
+            b = clampf(newLum + effSat * (b - newLum), 0.0f, 1.0f);
+
+            px[0] = to_u8(r * 255.0f);
+            px[1] = to_u8(g * 255.0f);
+            px[2] = to_u8(b * 255.0f);
+        }
+    }
+}
+
+// ──────────────────── 12. applyProgressiveBokeh ────────────
+
+static inline float smoothstepf(float e0, float e1, float x) {
+    float t = clampf((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static inline float sampleBilinear(const float* grid, int gw, int gh, float u, float v) {
+    float gx = clampf(u * (gw - 1), 0.0f, static_cast<float>(gw - 1));
+    float gy = clampf(v * (gh - 1), 0.0f, static_cast<float>(gh - 1));
+    int x0 = static_cast<int>(gx);
+    int y0 = static_cast<int>(gy);
+    int x1 = std::min(x0 + 1, gw - 1);
+    int y1 = std::min(y0 + 1, gh - 1);
+    float fx = gx - x0;
+    float fy = gy - y0;
+    float c00 = grid[y0 * gw + x0];
+    float c10 = grid[y0 * gw + x1];
+    float c01 = grid[y1 * gw + x0];
+    float c11 = grid[y1 * gw + x1];
+    return (c00 * (1.0f - fx) + c10 * fx) * (1.0f - fy) +
+           (c01 * (1.0f - fx) + c11 * fx) * fy;
+}
+
+void applyProgressiveBokeh(
+    ImageBuffer& img,
+    const float* depthMap, int depthW, int depthH,
+    const float* subjMask, int maskW, int maskH,
+    float focalDepth,
+    float blurStrength,
+    float ambientLightFactor
+) {
+    if (!img.data || !depthMap || !subjMask || depthW < 2 || maskW < 2) return;
+
+    const int w = img.width;
+    const int h = img.height;
+    const size_t bufSize = static_cast<size_t>(h) * img.stride;
+    std::vector<uint8_t> copy(img.data, img.data + bufSize);
+
+    // 16-tap Golden-Angle Vogel disk offsets
+    static constexpr int TAPS = 16;
+    float tapX[TAPS], tapY[TAPS];
+    for (int i = 0; i < TAPS; ++i) {
+        float r = std::sqrt((i + 0.5f) / static_cast<float>(TAPS));
+        float theta = i * 2.39996323f;
+        tapX[i] = r * std::cos(theta);
+        tapY[i] = r * std::sin(theta);
+    }
+
+    const float resScale = clampf(static_cast<float>(std::max(w, h)) / 1400.0f, 1.0f, 3.8f);
+    const float maxRadius = clampf(blurStrength, 0.1f, 1.5f) * 14.0f * resScale;
+    const float invW = 1.0f / std::max(1, w - 1);
+    const float invH = 1.0f / std::max(1, h - 1);
+
+    for (int y = 0; y < h; ++y) {
+        const float v = y * invH;
+        uint8_t* outRow = img.data + y * img.stride;
+        for (int x = 0; x < w; ++x) {
+            const float u = x * invW;
+            const float maskVal = sampleBilinear(subjMask, maskW, maskH, u, v);
+            const float subjAlpha = smoothstepf(0.28f, 0.76f, maskVal);
+            if (subjAlpha >= 0.995f) continue;
+
+            const float depth = sampleBilinear(depthMap, depthW, depthH, u, v);
+            const float distFromFocal = std::abs(depth - focalDepth);
+            const float coc = clampf(distFromFocal * 1.85f, 0.0f, 1.0f) * (1.0f - subjAlpha);
+            const float rad = coc * maxRadius;
+            if (rad < 0.75f) continue;
+
+            float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f, wSum = 0.0f;
+            for (int t = 0; t < TAPS; ++t) {
+                int sx = std::min(std::max(static_cast<int>(x + tapX[t] * rad + 0.5f), 0), w - 1);
+                int sy = std::min(std::max(static_cast<int>(y + tapY[t] * rad + 0.5f), 0), h - 1);
+                const uint8_t* sPx = copy.data() + sy * img.stride + sx * 4;
+                float sr = from_u8(sPx[0]);
+                float sg = from_u8(sPx[1]);
+                float sb = from_u8(sPx[2]);
+                float lum = (0.299f * sr + 0.587f * sg + 0.114f * sb) / 255.0f;
+                // Specular bokeh disc highlight weighting modulated by ambient lighting
+                float wt = 1.0f;
+                if (lum > 0.78f) {
+                    wt += ambientLightFactor * (lum - 0.78f) * 4.5f;
+                }
+                sumR += sr * wt;
+                sumG += sg * wt;
+                sumB += sb * wt;
+                wSum += wt;
+            }
+
+            const uint8_t* origPx = copy.data() + y * img.stride + x * 4;
+            float bgR = sumR / wSum;
+            float bgG = sumG / wSum;
+            float bgB = sumB / wSum;
+
+            uint8_t* oPx = outRow + x * 4;
+            oPx[0] = to_u8(from_u8(origPx[0]) * subjAlpha + bgR * (1.0f - subjAlpha));
+            oPx[1] = to_u8(from_u8(origPx[1]) * subjAlpha + bgG * (1.0f - subjAlpha));
+            oPx[2] = to_u8(from_u8(origPx[2]) * subjAlpha + bgB * (1.0f - subjAlpha));
+        }
+    }
+}
+
 } // namespace hypercam

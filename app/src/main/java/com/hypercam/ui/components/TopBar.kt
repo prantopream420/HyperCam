@@ -46,9 +46,15 @@ fun TopBar(
     onWatermarkToggle: () -> Unit,
     onFocusPeakingToggle: () -> Unit,
     onOpenSettings: () -> Unit,
+    expanded: Boolean = false,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var internalExpanded by remember { mutableStateOf(false) }
+    val isExpanded = if (onExpandedChange != null) expanded else internalExpanded
+    val setExpanded: (Boolean) -> Unit = { v ->
+        if (onExpandedChange != null) onExpandedChange(v) else internalExpanded = v
+    }
 
     Column(
         modifier = modifier
@@ -113,16 +119,16 @@ fun TopBar(
             }
 
             // More Menu Toggle
-            IconButton(onClick = { expanded = !expanded }) {
+            IconButton(onClick = { setExpanded(!isExpanded) }) {
                 Icon(
-                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.Tune,
+                    imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.Tune,
                     contentDescription = "More Settings",
-                    tint = if (expanded) LeicaAmber else TextPrimary
+                    tint = if (isExpanded) LeicaAmber else TextPrimary
                 )
             }
         }
 
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(visible = isExpanded) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

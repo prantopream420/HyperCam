@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.ColorMatrix
 import android.graphics.ColorSpace
 import android.graphics.Matrix
+import android.hardware.camera2.CaptureResult
 import android.os.Build
 import androidx.exifinterface.media.ExifInterface
 import com.hypercam.camera.AspectRatio
@@ -20,8 +21,10 @@ import kotlin.math.roundToInt
 
 /**
  * Orchestrates HyperOS-style computational photography pipeline:
- * Decode & EXIF-Orient → Front Mirror → Aspect Crop → Balanced HDR/Night/AI →
- * Leica Color Science (NDK/LUT) → ML Kit DSLR Portrait Bokeh → Display P3 → Watermark.
+ * YUV_420_888 / JPEG Decode & Orient → Front Mirror → Aspect Crop →
+ * Multi-Frame Temporal & Spatial Luma/Chroma Denoising (NDK C++) →
+ * HyperOS Color Science & Tone Mapping (NDK C++) → Leica Look →
+ * Hardware-Depth + AI Portrait Bokeh → Display P3 → Watermark.
  */
 class ImageProcessor(private val context: Context) {
 
@@ -52,48 +55,149 @@ class ImageProcessor(private val context: Context) {
         watermarkEnabled: Boolean = true,
         watermarkStyle: WatermarkEngine.Style = WatermarkEngine.Style.LEICA,
         exifSummary: Map<String, String>? = null
-    ): Bitmap = withContext(Dispatchers.Default) {
-        var bitmap = decodeToBitmap(imageData, mirrorHorizontally = isFrontCamera && mirrorFront)
-        bitmap = cropToAspectRatio(bitmap, aspectRatio)
+    ): Bitmap = processPhotoPayload(
+        primaryBitmap = null,
+        extraBitmaps = emptyList(),
+        imageData = imageData,
+        depthMap = null,
+        captureResult = null,
+        jpegOrientation = 0,
+        mode = mode,
+        config = config,
+        leicaLook = leicaLook,
+        hdrEnabled = hdrEnabled,
+        aiEnabled = aiEnabled,
+        aspectRatio = aspectRatio,
+        isFrontCamera = isFrontCamera,
+        mirrorFront = mirrorFront,
+        colorProfile = colorProfile,
+        watermarkEnabled = watermarkEnabled,
+        watermarkStyle = watermarkStyle,
+        exifSummary = exifSummary
+    )
 
+    suspend fun processPhotoPayload(
+        primaryBitmap: Bitmap?,
+        extraBitmaps: List<Bitmap>,
+        imageData: ByteArray?,
+        depthMap: DepthMapData?,
+        captureResult: CaptureResult?,
+        jpegOrientation: Int,
+        mode: CameraMode = CameraMode.PHOTO,
+        config: CaptureConfig = CaptureConfig.AUTO,
+        leicaLook: LeicaLook = LeicaLook.NATURAL,
+        hdrEnabled: Boolean = false,
+        aiEnabled: Boolean = true,
+        aspectRatio: AspectRatio = AspectRatio.RATIO_4_3,
+        isFrontCamera: Boolean = false,
+        mirrorFront: Boolean = true,
+        colorProfile: ColorProfile = ColorProfile.DISPLAY_P3,
+        watermarkEnabled: Boolean = true,
+        watermarkStyle: WatermarkEngine.Style = WatermarkEngine.Style.LEICA,
+        exifSummary: Map<String, String>? = null
+    ): Bitmap = withContext(Dispatchers.Default) {
+        val mirror = isFrontCamera && mirrorFront
+        var bitmap = if (primaryBitmap != null) {
+            orientAndCropBitmap(primaryBitmap, jpegOrientation, mirror, aspectRatio)
+        } else {
+            val decoded = decodeToBitmap(imageData ?: ByteArray(0), mirrorHorizontally = mirror)
+            cropToAspectRatio(decoded, aspectRatio)
+        }
+
+        val alignedExtras = extraBitmaps.mapNotNull { extra ->
+            runCatching {
+                val oriented = orientAndCropBitmap(extra, jpegOrientation, mirror, aspectRatio)
+                if (oriented.width == bitmap.width && oriented.height == bitmap.height) {
+                    oriented
+                } else {
+                    oriented.recycle()
+                    null
+                }
+            }.getOrNull()
+        }
+
+        val iso = captureResult?.get(CaptureResult.SENSOR_SENSITIVITY) ?: config.iso ?: 200
+        val expNs = captureResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: config.shutterSpeed ?: 16_000_000L
+        val focusDist = captureResult?.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: config.focusDistance
         val isHighRes = bitmap.width.toLong() * bitmap.height.toLong() > 25_000_000L
 
-        // Only apply tone/NR adjustments when Night or HDR is active (keep Photo/Pro real-life neutral)
-        if (hdrEnabled || mode == CameraMode.NIGHT) {
-            bitmap = applyBalancedEnhancements(
-                bitmap = bitmap,
-                isNight = mode == CameraMode.NIGHT,
-                isHdr = hdrEnabled,
-                skipHeavyNr = isHighRes
-            )
-        } else if (aiEnabled && leicaLook == LeicaLook.NATURAL) {
-            // Ultra-subtle real-life depth without brightening or oversharpening
+        // 1. Multi-frame temporal + YCbCr luma/chroma spatial denoising in NDK C++
+        val lumaNr = when {
+            isHighRes && alignedExtras.isEmpty() -> 0.05f
+            mode == CameraMode.NIGHT -> ((iso - 80f) / 1000f).coerceIn(0.25f, 0.78f)
+            else -> ((iso - 100f) / 1600f).coerceIn(0.08f, 0.55f)
+        }
+        val chromaNr = when {
+            isHighRes && alignedExtras.isEmpty() -> 0.15f
+            mode == CameraMode.NIGHT -> ((iso - 60f) / 700f).coerceIn(0.35f, 0.92f)
+            else -> ((iso - 80f) / 900f).coerceIn(0.18f, 0.85f)
+        }
+
+        val allFrames = (listOf(bitmap) + alignedExtras).toTypedArray()
+        val denoisedOut = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+        if (NativeProcessor.temporalSpatialDenoiseSafe(allFrames, denoisedOut, lumaNr, chromaNr)) {
+            bitmap.recycle()
+            alignedExtras.forEach { it.recycle() }
+            bitmap = denoisedOut
+        } else {
+            denoisedOut.recycle()
+            alignedExtras.forEach { it.recycle() }
+        }
+
+        // 2. HyperOS Color Science, HDR Tone Mapping & Highlight Roll-off
+        val hdrStrength = when {
+            mode == CameraMode.NIGHT -> 0.85f
+            hdrEnabled -> 0.75f
+            else -> 0.30f
+        }
+        val contrast = when {
+            mode == CameraMode.NIGHT -> 1.08f
+            hdrEnabled -> 1.06f
+            else -> 1.04f
+        }
+        val saturation = if (aiEnabled) 1.07f else 1.03f
+        val clarity = if (mode == CameraMode.PORTRAIT) 0.10f else 0.18f
+
+        if (!NativeProcessor.applyHyperOsToneAndColorSafe(bitmap, hdrStrength, contrast, saturation, clarity)) {
             NativeProcessor.processImageSafe(
                 bitmap = bitmap,
-                brightness = 0f,
-                contrast = 1.02f,
-                saturation = 1.03f,
+                brightness = if (mode == CameraMode.NIGHT) 0.03f else 0f,
+                contrast = contrast,
+                saturation = saturation,
                 sharpness = 0f,
                 noiseReduction = 0f
             )
         }
 
+        // 3. Optional Leica Look
         if (leicaLook != LeicaLook.NATURAL) {
             applyLeicaColorScience(bitmap, leicaLook)
         }
 
+        // 4. Hardware-accurate + AI-calibrated Portrait Bokeh
         if (mode == CameraMode.PORTRAIT) {
-            val bokeh = portraitProcessor.applyPortraitBokeh(bitmap)
+            // Ambient light factor: higher ISO/longer shutter -> stronger specular bokeh disc bloom
+            val ambientFactor = (0.85f + (iso / 1600f) * 0.55f + (expNs / 50_000_000f) * 0.25f)
+                .coerceIn(0.75f, 1.75f)
+            val bokeh = portraitProcessor.applyPortraitBokeh(
+                source = bitmap,
+                depthMap = depthMap,
+                ambientLightFactor = ambientFactor,
+                aiEnabled = aiEnabled,
+                focusDistance = focusDist
+            )
             if (bokeh !== bitmap) {
                 bitmap.recycle()
                 bitmap = bokeh
             }
         }
 
+        // 5. Display P3 Color Space
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && colorProfile == ColorProfile.DISPLAY_P3) {
             runCatching { bitmap.setColorSpace(ColorSpace.get(ColorSpace.Named.DISPLAY_P3)) }
         }
 
+        // 6. Leica Watermark
         if (watermarkEnabled) {
             val watermarked = watermarkEngine.applyWatermark(
                 bitmap,
@@ -107,6 +211,38 @@ class ImageProcessor(private val context: Context) {
         }
 
         bitmap
+    }
+
+    private fun orientAndCropBitmap(
+        src: Bitmap,
+        rotationDegrees: Int,
+        mirrorHorizontally: Boolean,
+        aspectRatio: AspectRatio
+    ): Bitmap {
+        val matrix = Matrix()
+        var needsTransform = false
+        val rot = ((rotationDegrees % 360) + 360) % 360
+        if (rot != 0) {
+            matrix.postRotate(rot.toFloat())
+            needsTransform = true
+        }
+        if (mirrorHorizontally) {
+            matrix.postScale(-1f, 1f)
+            needsTransform = true
+        }
+        val oriented = if (needsTransform) {
+            val out = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+            if (out !== src) src.recycle()
+            out
+        } else {
+            src
+        }
+        val mutable = if (oriented.isMutable) oriented else {
+            val copy = oriented.copy(Bitmap.Config.ARGB_8888, true)
+            oriented.recycle()
+            copy
+        }
+        return cropToAspectRatio(mutable, aspectRatio)
     }
 
     private fun decodeToBitmap(data: ByteArray, mirrorHorizontally: Boolean): Bitmap {
@@ -182,37 +318,6 @@ class ImageProcessor(private val context: Context) {
             cropped.recycle()
             copy
         }
-    }
-
-    private fun applyBalancedEnhancements(
-        bitmap: Bitmap,
-        isNight: Boolean,
-        isHdr: Boolean,
-        skipHeavyNr: Boolean
-    ): Bitmap {
-        // Never boost brightness above 0 in daylight/HDR so highlights stay natural
-        val brightness = if (isNight) 0.03f else 0.0f
-        val contrast = when {
-            isNight -> 1.06f
-            isHdr -> 1.03f
-            else -> 1.0f
-        }
-        val saturation = if (isNight) 1.04f else 1.02f
-        val nr = when {
-            skipHeavyNr -> 0f
-            isNight -> 0.45f
-            isHdr -> 0.12f
-            else -> 0f
-        }
-        NativeProcessor.processImageSafe(
-            bitmap = bitmap,
-            brightness = brightness,
-            contrast = contrast,
-            saturation = saturation,
-            sharpness = 0.0f,
-            noiseReduction = nr
-        )
-        return bitmap
     }
 
     private fun applyLeicaColorScience(bitmap: Bitmap, look: LeicaLook): Bitmap {

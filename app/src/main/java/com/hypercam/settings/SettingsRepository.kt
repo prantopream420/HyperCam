@@ -40,7 +40,7 @@ enum class GalleryAppOption(val label: String, val packageName: String?) {
 
 data class CameraSettings(
     val imageFormat: ImageOutputFormat = ImageOutputFormat.JPEG,
-    val jpegQuality: Int = 96,
+    val jpegQuality: Int = 98,
     val colorProfile: ColorProfile = ColorProfile.DISPLAY_P3,
     val trueHdrEnabled: Boolean = true,
     val frontMirrorEnabled: Boolean = true,
@@ -78,7 +78,7 @@ class SettingsRepository(private val context: Context) {
         CameraSettings(
             imageFormat = prefs[Keys.IMAGE_FORMAT]?.let { runCatching { ImageOutputFormat.valueOf(it) }.getOrNull() }
                 ?: ImageOutputFormat.JPEG,
-            jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 96,
+            jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 98,
             colorProfile = prefs[Keys.COLOR_PROFILE]?.let { runCatching { ColorProfile.valueOf(it) }.getOrNull() }
                 ?: ColorProfile.DISPLAY_P3,
             trueHdrEnabled = prefs[Keys.TRUE_HDR] ?: true,
@@ -105,7 +105,7 @@ class SettingsRepository(private val context: Context) {
             val current = CameraSettings(
                 imageFormat = prefs[Keys.IMAGE_FORMAT]?.let { runCatching { ImageOutputFormat.valueOf(it) }.getOrNull() }
                     ?: ImageOutputFormat.JPEG,
-                jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 96,
+                jpegQuality = prefs[Keys.JPEG_QUALITY] ?: 98,
                 colorProfile = prefs[Keys.COLOR_PROFILE]?.let { runCatching { ColorProfile.valueOf(it) }.getOrNull() }
                     ?: ColorProfile.DISPLAY_P3,
                 trueHdrEnabled = prefs[Keys.TRUE_HDR] ?: true,

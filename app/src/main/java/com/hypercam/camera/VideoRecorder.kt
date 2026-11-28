@@ -31,6 +31,9 @@ class VideoRecorder(private val context: Context) {
 
     private var mediaRecorder: MediaRecorder? = null
     private var recordSession: CameraCaptureSession? = null
+    private var activeRecordBuilder: CaptureRequest.Builder? = null
+    private var activeCameraInfo: CameraInfo? = null
+    private var activeCharacteristics: android.hardware.camera2.CameraCharacteristics? = null
     private var outputFile: File? = null
     private var isRecordingState = false
     private var isPausedState = false
@@ -170,6 +173,8 @@ class VideoRecorder(private val context: Context) {
                     set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
                 }
             }
+            activeRecordBuilder = recordBuilder
+            activeCameraInfo = cameraInfo
 
             val callback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
@@ -270,6 +275,23 @@ class VideoRecorder(private val context: Context) {
         }
     }
 
+    fun setZoom(zoomRatio: Float) {
+        if (!isRecordingState) return
+        val session = recordSession ?: return
+        val builder = activeRecordBuilder ?: return
+        val minZ = activeCameraInfo?.minZoom ?: 1f
+        val maxZ = activeCameraInfo?.maxZoom ?: 1f
+        val clamped = zoomRatio.coerceIn(minZ, max(minZ, maxZ))
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
+            }
+            session.setRepeatingRequest(builder.build(), null, Handler(Looper.getMainLooper()))
+        } catch (e: Exception) {
+            Log.w(TAG, "setZoom during recording failed", e)
+        }
+    }
+
     fun isRecording(): Boolean = isRecordingState
 
     fun isPaused(): Boolean = isPausedState
@@ -292,6 +314,8 @@ class VideoRecorder(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "Error releasing MediaRecorder", e)
         } finally {
+            activeRecordBuilder = null
+            activeCameraInfo = null
             mediaRecorder = null
         }
     }

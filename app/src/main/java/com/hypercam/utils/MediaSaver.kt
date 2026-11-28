@@ -5,21 +5,27 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.DngCreator
 import android.location.Location
+import android.media.Image
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
+import androidx.heifwriter.HeifWriter
+import com.hypercam.settings.ImageOutputFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 
 /**
- * Saves photos and videos to Android MediaStore using Scoped Storage (API 29+)
- * and legacy DCIM paths on API 28.
+ * Saves photos (JPEG 98-100%, HEIC 98-100%, DNG RAW) and videos to Android MediaStore
+ * using Scoped Storage (API 29+) and legacy DCIM paths on API 28.
  */
 class MediaSaver(private val context: Context) {
 
@@ -32,9 +38,17 @@ class MediaSaver(private val context: Context) {
         bitmap: Bitmap,
         fileName: String,
         quality: Int = 98,
+        outputFormat: ImageOutputFormat = ImageOutputFormat.JPEG,
         location: Location? = null,
         exifMetadata: ExifHelper.CaptureExif? = null
     ): Uri? = withContext(Dispatchers.IO) {
+        val clampedQuality = quality.coerceIn(96, 100)
+        if (outputFormat == ImageOutputFormat.HEIF) {
+            val heicUri = saveAsHeic(bitmap, fileName, clampedQuality, location)
+            if (heicUri != null) return@withContext heicUri
+            Log.w(TAG, "HEIC encoding unavailable on device, falling back to JPEG")
+        }
+
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "$fileName.jpg")
@@ -52,7 +66,7 @@ class MediaSaver(private val context: Context) {
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@withContext null
         try {
             resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 100), out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, clampedQuality, out)
             }
             if (exifMetadata != null) {
                 resolver.openFileDescriptor(uri, "rw")?.use { pfd ->
@@ -69,6 +83,108 @@ class MediaSaver(private val context: Context) {
             Log.e(TAG, "Failed to save photo", e)
             resolver.delete(uri, null, null)
             null
+        }
+    }
+
+    private fun saveAsHeic(
+        bitmap: Bitmap,
+        fileName: String,
+        quality: Int,
+        location: Location?
+    ): Uri? {
+        val tempFile = File(context.cacheDir, "$fileName.heic")
+        return try {
+            val writer = HeifWriter.Builder(
+                tempFile.absolutePath,
+                bitmap.width,
+                bitmap.height,
+                HeifWriter.INPUT_MODE_BITMAP
+            )
+                .setQuality(quality.coerceIn(96, 100))
+                .setMaxImages(1)
+                .build()
+            writer.start()
+            writer.addBitmap(bitmap)
+            writer.stop(5000L)
+            writer.close()
+
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "$fileName.heic")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/heic")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/$ALBUM_NAME")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                if (location != null) {
+                    put(MediaStore.Images.Media.LATITUDE, location.latitude)
+                    put(MediaStore.Images.Media.LONGITUDE, location.longitude)
+                }
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(tempFile).use { input -> input.copyTo(out) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            uri
+        } catch (e: Throwable) {
+            Log.w(TAG, "HEIC save failed", e)
+            null
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    suspend fun saveRawDng(
+        rawImage: Image,
+        characteristics: CameraCharacteristics,
+        captureResult: CaptureResult,
+        fileName: String,
+        orientationDegrees: Int = 0
+    ): Uri? = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "$fileName.dng")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/$ALBUM_NAME")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) {
+            rawImage.close()
+            return@withContext null
+        }
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                DngCreator(characteristics, captureResult).use { dng ->
+                    val exifOrient = when (orientationDegrees) {
+                        90 -> android.media.ExifInterface.ORIENTATION_ROTATE_90
+                        180 -> android.media.ExifInterface.ORIENTATION_ROTATE_180
+                        270 -> android.media.ExifInterface.ORIENTATION_ROTATE_270
+                        else -> android.media.ExifInterface.ORIENTATION_NORMAL
+                    }
+                    dng.setOrientation(exifOrient)
+                    dng.writeImage(out, rawImage)
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            uri
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save DNG RAW", e)
+            resolver.delete(uri, null, null)
+            null
+        } finally {
+            rawImage.close()
         }
     }
 

@@ -7,26 +7,42 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.util.Log
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.objects.DetectedObject
+import com.google.mlkit.vision.objects.ObjectDetection
+import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.SegmentationMask
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
-import java.nio.ByteBuffer
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
- * Human-aware DSLR Portrait Mode processor powered by ML Kit Selfie Segmentation.
- *
- * - Live viewfinder: fast STREAM_MODE human segmentation returning a blurred
- *   background overlay with transparent subject cutout.
- * - Post-capture: SINGLE_IMAGE_MODE high-accuracy segmentation with multi-stage
- *   depth-graduated DSLR bokeh, specular highlight bloom, and edge feathering.
+ * Hardware depth data extracted from Camera2 ImageFormat.DEPTH16.
+ * Depth values are in millimeters (0 = invalid); confidence is [0f..1f].
+ */
+data class DepthMapData(
+    val width: Int,
+    val height: Int,
+    val depthMm: FloatArray,
+    val confidence: FloatArray
+)
+
+/**
+ * Two-stage DSLR Portrait Mode processor:
+ * 1. Live viewfinder: lightweight STREAM_MODE segmentation / AI object tracking
+ *    for high-FPS subtle bokeh preview.
+ * 2. Post-capture: high-precision pass fusing Camera2 DEPTH16 hardware depth,
+ *    ambient lighting metadata, ML Kit human segmentation + AI object/subject
+ *    detection, and NDK C++ progressive optical bokeh with natural edge matting.
  */
 class PortraitProcessor {
 
@@ -48,92 +64,371 @@ class PortraitProcessor {
         Segmentation.getClient(opts)
     }
 
+    private val streamObjectDetector by lazy {
+        val opts = ObjectDetectorOptions.Builder()
+            .setDetectorMode(ObjectDetectorOptions.STREAM_MODE)
+            .enableMultipleObjects()
+            .enableClassification()
+            .build()
+        ObjectDetection.getClient(opts)
+    }
+
+    private val photoObjectDetector by lazy {
+        val opts = ObjectDetectorOptions.Builder()
+            .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
+            .enableMultipleObjects()
+            .enableClassification()
+            .build()
+        ObjectDetection.getClient(opts)
+    }
+
     /**
-     * Generates a live blurred background overlay for the viewfinder where detected
-     * human subjects are cut out (transparent). Returns null if no human is detected.
+     * Stage 1: Lightweight live viewfinder blur overlay to maintain high frame rates.
      */
-    suspend fun createLivePreviewBlurOverlay(previewFrame: Bitmap): Bitmap? {
-        val mask = runSegmentation(streamSegmenter, previewFrame) ?: return null
-        val mw = mask.width
-        val mh = mask.height
-        val buf = mask.buffer
-        buf.rewind()
+    suspend fun createLivePreviewBlurOverlay(
+        previewFrame: Bitmap,
+        aiEnabled: Boolean = true
+    ): Bitmap? {
+        val w = previewFrame.width
+        val h = previewFrame.height
+        val mask = runSegmentation(streamSegmenter, previewFrame)
 
-        val maskPixels = IntArray(mw * mh)
-        var humanPixels = 0
-        for (i in 0 until mw * mh) {
-            val conf = buf.float.coerceIn(0f, 1f)
-            if (conf > 0.55f) humanPixels++
-            // Background alpha = 1 - conf (0 = human -> transparent, 255 = background -> blurred)
-            val bgAlpha = ((1f - smoothstep(0.25f, 0.75f, conf)) * 255f).toInt().coerceIn(0, 255)
-            maskPixels[i] = bgAlpha shl 24
+        if (mask != null) {
+            val mw = mask.width
+            val mh = mask.height
+            val buf = mask.buffer
+            buf.rewind()
+
+            val maskPixels = IntArray(mw * mh)
+            var humanPixels = 0
+            for (i in 0 until mw * mh) {
+                val conf = buf.float.coerceIn(0f, 1f)
+                if (conf > 0.55f) humanPixels++
+                val bgAlpha = ((1f - smoothstep(0.25f, 0.75f, conf)) * 215f).toInt().coerceIn(0, 215)
+                maskPixels[i] = bgAlpha shl 24
+            }
+
+            if (humanPixels >= (mw * mh * 0.02f)) {
+                val blurred = fastSeparableBlur(previewFrame, radius = 4, passes = 1)
+                val maskBmp = Bitmap.createBitmap(mw, mh, Bitmap.Config.ARGB_8888).apply {
+                    setPixels(maskPixels, 0, mw, 0, 0, mw, mh)
+                }
+                return compositeOverlay(blurred, maskBmp, w, h)
+            }
         }
 
-        // Only apply live blur when a human subject is actually present (>2% of frame)
-        if (humanPixels < (mw * mh * 0.02f)) {
-            return null
+        // AI Toggle Integration: detect pet or primary object in live viewfinder
+        if (aiEnabled) {
+            val objects = runObjectDetection(streamObjectDetector, previewFrame)
+            val primary = pickPrimarySubject(objects, w, h) ?: return null
+            val box = primary.boundingBox
+            val cx = box.exactCenterX()
+            val cy = box.exactCenterY()
+            val rx = max(w * 0.14f, box.width() * 0.56f)
+            val ry = max(h * 0.14f, box.height() * 0.56f)
+
+            val blurred = fastSeparableBlur(previewFrame, radius = 4, passes = 1)
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.drawBitmap(blurred, 0f, 0f, null)
+            blurred.recycle()
+
+            val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                shader = RadialGradient(
+                    cx, cy, max(rx, ry),
+                    intArrayOf(Color.BLACK, Color.BLACK, Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.65f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawOval(RectF(cx - rx, cy - ry, cx + rx, cy + ry), clearPaint)
+            return out
         }
 
-        val blurred = fastSeparableBlur(previewFrame, radius = 6, passes = 2)
-        val maskBmp = Bitmap.createBitmap(mw, mh, Bitmap.Config.ARGB_8888).apply {
-            setPixels(maskPixels, 0, mw, 0, 0, mw, mh)
+        return null
+    }
+
+    /**
+     * Stage 2: High-precision post-capture optical bokeh combining:
+     * - Camera2 DEPTH16 hardware depth map (when available)
+     * - Scene ambient lighting factor (from ISO / exposure)
+     * - ML Kit human segmentation + AI object/subject detection
+     * - NDK C++ progressive Circle-of-Confusion optical bokeh
+     */
+    suspend fun applyPortraitBokeh(
+        source: Bitmap,
+        depthMap: DepthMapData? = null,
+        ambientLightFactor: Float = 1.0f,
+        aiEnabled: Boolean = true,
+        focusDistance: Float? = null,
+        blurRadius: Float = 0.82f
+    ): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w < 64 || h < 64) return source
+
+        // 1. Run ML Kit segmentation on a 1024px-max-edge copy for clean edge masks
+        val segScale = max(w, h) / 1024f
+        val segW = if (segScale > 1f) (w / segScale).toInt().coerceAtLeast(128) else w
+        val segH = if (segScale > 1f) (h / segScale).toInt().coerceAtLeast(128) else h
+        val segInput = if (segW != w) Bitmap.createScaledBitmap(source, segW, segH, true) else source
+
+        val mask = runSegmentation(photoSegmenter, segInput)
+        val detectedObjects = if (aiEnabled) runObjectDetection(photoObjectDetector, segInput) else emptyList()
+        if (segInput !== source) segInput.recycle()
+
+        var maskW = 128
+        var maskH = 128
+        var subjGrid: FloatArray? = null
+        var hasHuman = false
+
+        if (mask != null) {
+            maskW = mask.width
+            maskH = mask.height
+            val buf = mask.buffer
+            buf.rewind()
+            val grid = FloatArray(maskW * maskH)
+            var humanCount = 0
+            for (i in grid.indices) {
+                val c = buf.float.coerceIn(0f, 1f)
+                grid[i] = c
+                if (c > 0.55f) humanCount++
+            }
+            if (humanCount >= (maskW * maskH * 0.015f)) {
+                hasHuman = true
+                subjGrid = grid
+            }
         }
 
-        val out = Bitmap.createBitmap(previewFrame.width, previewFrame.height, Bitmap.Config.ARGB_8888)
+        // 2. AI Subject Detection fallback/calibration for pets or general objects
+        val primaryObj = if (aiEnabled) pickPrimarySubject(detectedObjects, segW, segH) else null
+        var calibratedBlur = blurRadius
+        var subjectCenterX = 0.5f
+        var subjectCenterY = 0.45f
+
+        if (!hasHuman && primaryObj != null) {
+            maskW = 128
+            maskH = 128
+            subjGrid = buildObjectSubjectMask(primaryObj, segW, segH, maskW, maskH)
+            subjectCenterX = (primaryObj.boundingBox.exactCenterX() / segW).coerceIn(0.1f, 0.9f)
+            subjectCenterY = (primaryObj.boundingBox.exactCenterY() / segH).coerceIn(0.1f, 0.9f)
+            val areaRatio = (primaryObj.boundingBox.width().toFloat() * primaryObj.boundingBox.height()) /
+                max(1f, segW.toFloat() * segH)
+            // Larger/closer subject -> shallower DoF
+            calibratedBlur = (blurRadius * (0.85f + areaRatio * 0.8f)).coerceIn(0.55f, 1.15f)
+        } else if (primaryObj != null) {
+            subjectCenterX = (primaryObj.boundingBox.exactCenterX() / segW).coerceIn(0.1f, 0.9f)
+            subjectCenterY = (primaryObj.boundingBox.exactCenterY() / segH).coerceIn(0.1f, 0.9f)
+        }
+
+        if (subjGrid == null) {
+            return applyRadialFallbackBokeh(source, blurRadius)
+        }
+
+        // 3. Build continuous normalized depth map (0 = near, 1 = far) and focalDepth
+        val depthW: Int
+        val depthH: Int
+        val normDepth: FloatArray
+        val focalDepth: Float
+
+        if (depthMap != null && depthMap.width >= 8 && depthMap.height >= 8) {
+            depthW = depthMap.width
+            depthH = depthMap.height
+            val built = buildNormalizedHardwareDepth(depthMap, subjGrid, maskW, maskH)
+            normDepth = built.first
+            focalDepth = built.second
+        } else {
+            depthW = maskW
+            depthH = maskH
+            val built = synthesizeDepthMap(subjGrid, maskW, maskH, subjectCenterX, subjectCenterY, focusDistance)
+            normDepth = built.first
+            focalDepth = built.second
+        }
+
+        // 4. Execute high-precision progressive optical bokeh in NDK C++
+        val output = source.copy(Bitmap.Config.ARGB_8888, true)
+        val nativeOk = NativeProcessor.applyProgressiveBokehSafe(
+            bitmap = output,
+            depthMap = normDepth,
+            depthW = depthW,
+            depthH = depthH,
+            subjMask = subjGrid,
+            maskW = maskW,
+            maskH = maskH,
+            focalDepth = focalDepth,
+            blurStrength = calibratedBlur,
+            ambientLightFactor = ambientLightFactor.coerceIn(0.2f, 2.0f)
+        )
+        if (nativeOk) {
+            return output
+        }
+        output.recycle()
+
+        // Kotlin fallback if native library is unavailable
+        return applyKotlinTwoTierBokeh(source, subjGrid, maskW, maskH, calibratedBlur)
+    }
+
+    private fun buildNormalizedHardwareDepth(
+        depthMap: DepthMapData,
+        subjGrid: FloatArray,
+        maskW: Int,
+        maskH: Int
+    ): Pair<FloatArray, Float> {
+        val dw = depthMap.width
+        val dh = depthMap.height
+        val out = FloatArray(dw * dh)
+        val subjectDepths = ArrayList<Float>()
+        var minValid = Float.MAX_VALUE
+        var maxValid = 0f
+
+        for (y in 0 until dh) {
+            val my = (y * maskH / dh).coerceIn(0, maskH - 1)
+            for (x in 0 until dw) {
+                val mx = (x * maskW / dw).coerceIn(0, maskW - 1)
+                val idx = y * dw + x
+                val mm = depthMap.depthMm[idx]
+                val conf = depthMap.confidence[idx]
+                if (mm > 50f && mm < 20000f && conf > 0.25f) {
+                    if (mm < minValid) minValid = mm
+                    if (mm > maxValid) maxValid = mm
+                    if (subjGrid[my * maskW + mx] > 0.65f) {
+                        subjectDepths.add(mm)
+                    }
+                }
+            }
+        }
+
+        if (maxValid <= minValid + 10f) {
+            return synthesizeDepthMap(subjGrid, maskW, maskH, 0.5f, 0.45f, null)
+        }
+
+        subjectDepths.sort()
+        val focalMm = if (subjectDepths.isNotEmpty()) {
+            subjectDepths[subjectDepths.size / 2]
+        } else {
+            (minValid + maxValid) * 0.35f
+        }
+        val span = max(400f, maxValid - minValid)
+        val focalNorm = ((focalMm - minValid) / span).coerceIn(0.05f, 0.85f)
+
+        for (y in 0 until dh) {
+            val my = (y * maskH / dh).coerceIn(0, maskH - 1)
+            for (x in 0 until dw) {
+                val mx = (x * maskW / dw).coerceIn(0, maskW - 1)
+                val idx = y * dw + x
+                val mm = depthMap.depthMm[idx]
+                val conf = depthMap.confidence[idx]
+                val synth = if (subjGrid[my * maskW + mx] > 0.55f) focalNorm else 0.85f
+                out[idx] = if (mm > 50f && mm < 20000f && conf > 0.25f) {
+                    ((mm - minValid) / span).coerceIn(0f, 1f)
+                } else {
+                    synth
+                }
+            }
+        }
+        return out to focalNorm
+    }
+
+    private fun synthesizeDepthMap(
+        subjGrid: FloatArray,
+        mw: Int,
+        mh: Int,
+        cx: Float,
+        cy: Float,
+        focusDistance: Float?
+    ): Pair<FloatArray, Float> {
+        val focalDepth = if (focusDistance != null && focusDistance > 0f) {
+            (0.18f + (1f / (focusDistance + 1f)) * 0.2f).coerceIn(0.15f, 0.45f)
+        } else {
+            0.22f
+        }
+        val depth = FloatArray(mw * mh)
+        for (y in 0 until mh) {
+            val ny = y.toFloat() / max(1, mh - 1)
+            // Ground plane near bottom is closer than upper background
+            val planeDepth = (1.0f - ny * 0.48f).coerceIn(0.45f, 1.0f)
+            for (x in 0 until mw) {
+                val nx = x.toFloat() / max(1, mw - 1)
+                val idx = y * mw + x
+                val subj = subjGrid[idx]
+                val radial = sqrt((nx - cx) * (nx - cx) + (ny - cy) * (ny - cy)).coerceIn(0f, 1f)
+                val bgDepth = (planeDepth * 0.72f + radial * 0.35f).coerceIn(focalDepth + 0.12f, 1.0f)
+                depth[idx] = focalDepth * subj + bgDepth * (1f - subj)
+            }
+        }
+        return depth to focalDepth
+    }
+
+    private fun buildObjectSubjectMask(
+        obj: DetectedObject,
+        imgW: Int,
+        imgH: Int,
+        maskW: Int,
+        maskH: Int
+    ): FloatArray {
+        val box = obj.boundingBox
+        val cx = (box.exactCenterX() / imgW).coerceIn(0f, 1f)
+        val cy = (box.exactCenterY() / imgH).coerceIn(0f, 1f)
+        val rx = max(0.08f, (box.width().toFloat() / imgW) * 0.52f)
+        val ry = max(0.08f, (box.height().toFloat() / imgH) * 0.52f)
+
+        val grid = FloatArray(maskW * maskH)
+        for (y in 0 until maskH) {
+            val ny = y.toFloat() / max(1, maskH - 1)
+            val dy = (ny - cy) / ry
+            for (x in 0 until maskW) {
+                val nx = x.toFloat() / max(1, maskW - 1)
+                val dx = (nx - cx) / rx
+                val dist = sqrt(dx * dx + dy * dy)
+                grid[y * maskW + x] = (1f - smoothstep(0.65f, 1.15f, dist)).coerceIn(0f, 1f)
+            }
+        }
+        return grid
+    }
+
+    private fun pickPrimarySubject(
+        objects: List<DetectedObject>,
+        imgW: Int,
+        imgH: Int
+    ): DetectedObject? {
+        if (objects.isEmpty()) return null
+        val cx = imgW * 0.5f
+        val cy = imgH * 0.5f
+        val maxDiag = sqrt(cx * cx + cy * cy).coerceAtLeast(1f)
+        return objects.maxByOrNull { obj ->
+            val area = obj.boundingBox.width().toFloat() * obj.boundingBox.height()
+            val areaNorm = area / max(1f, imgW.toFloat() * imgH)
+            val dist = sqrt(
+                (obj.boundingBox.exactCenterX() - cx).pow(2) +
+                    (obj.boundingBox.exactCenterY() - cy).pow(2)
+            ) / maxDiag
+            areaNorm * 2.0f + (1f - dist) * 0.6f
+        }
+    }
+
+    private fun compositeOverlay(blurred: Bitmap, maskBmp: Bitmap, w: Int, h: Int): Bitmap {
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         canvas.drawBitmap(blurred, 0f, 0f, null)
         val xferPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
         }
-        canvas.drawBitmap(
-            maskBmp,
-            null,
-            android.graphics.Rect(0, 0, previewFrame.width, previewFrame.height),
-            xferPaint
-        )
+        canvas.drawBitmap(maskBmp, null, android.graphics.Rect(0, 0, w, h), xferPaint)
         blurred.recycle()
         maskBmp.recycle()
         return out
     }
 
-    /**
-     * Full-resolution DSLR-level portrait bokeh with human detection,
-     * distance/lighting-aware specular bloom, and smooth edge feathering.
-     */
-    suspend fun applyPortraitBokeh(source: Bitmap, blurRadius: Float = 0.78f): Bitmap {
+    private suspend fun applyKotlinTwoTierBokeh(
+        source: Bitmap,
+        confGrid: FloatArray,
+        mw: Int,
+        mh: Int,
+        blurRadius: Float
+    ): Bitmap {
         val w = source.width
         val h = source.height
-        if (w < 64 || h < 64) return source
-
-        // Run ML Kit segmentation on a 1024px-max-edge copy for accurate subject boundaries
-        val segScale = max(w, h) / 1024f
-        val segW = if (segScale > 1f) (w / segScale).toInt().coerceAtLeast(128) else w
-        val segH = if (segScale > 1f) (h / segScale).toInt().coerceAtLeast(128) else h
-        val segInput = if (segW != w) Bitmap.createScaledBitmap(source, segW, segH, true) else source
-        val mask = runSegmentation(photoSegmenter, segInput)
-        if (segInput !== source) segInput.recycle()
-
-        if (mask == null) {
-            return applyRadialFallbackBokeh(source, blurRadius)
-        }
-
-        val mw = mask.width
-        val mh = mask.height
-        val buf = mask.buffer
-        buf.rewind()
-        val confGrid = FloatArray(mw * mh)
-        var humanCount = 0
-        for (i in confGrid.indices) {
-            val c = buf.float.coerceIn(0f, 1f)
-            confGrid[i] = c
-            if (c > 0.55f) humanCount++
-        }
-
-        if (humanCount < (mw * mh * 0.015f)) {
-            return applyRadialFallbackBokeh(source, blurRadius)
-        }
-
-        // Build two-tier optical bokeh background (near-field & far-field with specular bloom)
         val nearScale = if (w > 2400) 4 else 2
         val farScale = if (w > 2400) 8 else 4
 
@@ -142,10 +437,8 @@ class PortraitProcessor {
         nearSmall.recycle()
 
         val farSmall = Bitmap.createScaledBitmap(source, (w / farScale).coerceAtLeast(32), (h / farScale).coerceAtLeast(32), true)
-        val farBloom = applySpecularBloom(farSmall)
+        val farBlur = fastSeparableBlur(farSmall, radius = (blurRadius * 13).toInt().coerceIn(6, 18), passes = 3)
         farSmall.recycle()
-        val farBlur = fastSeparableBlur(farBloom, radius = (blurRadius * 13).toInt().coerceIn(6, 18), passes = 3)
-        farBloom.recycle()
 
         val nearFull = Bitmap.createScaledBitmap(nearBlur, w, h, true)
         val farFull = Bitmap.createScaledBitmap(farBlur, w, h, true)
@@ -161,7 +454,6 @@ class PortraitProcessor {
         nearFull.recycle()
         farFull.recycle()
 
-        // Blend foreground, near-blur, and far-blur based on bilinear mask + vertical depth gradient
         val sxScale = (mw - 1).toFloat() / max(1, w - 1)
         val syScale = (mh - 1).toFloat() / max(1, h - 1)
 
@@ -170,7 +462,6 @@ class PortraitProcessor {
             val y0 = gy.toInt()
             val y1 = min(y0 + 1, mh - 1)
             val fy = gy - y0
-            // Upper background tends to be farther away than lower foreground ground plane
             val depthFactor = (1.0f - (y.toFloat() / h) * 0.45f).coerceIn(0.45f, 1.0f)
             val rowOff = y * w
 
@@ -187,7 +478,6 @@ class PortraitProcessor {
                 val conf = (c00 * (1f - fx) + c10 * fx) * (1f - fy) +
                     (c01 * (1f - fx) + c11 * fx) * fy
 
-                // Subject alpha: 1 = sharp human subject, 0 = background
                 val subjAlpha = smoothstep(0.28f, 0.72f, conf)
                 if (subjAlpha >= 0.995f) continue
 
@@ -196,26 +486,21 @@ class PortraitProcessor {
                 val n = nearPx[idx]
                 val f = farPx[idx]
 
-                // Mix near and far bokeh based on background depth
                 val farMix = ((1f - subjAlpha) * depthFactor).coerceIn(0f, 1f)
                 val bgR = ((n ushr 16) and 0xFF) * (1f - farMix) + ((f ushr 16) and 0xFF) * farMix
                 val bgG = ((n ushr 8) and 0xFF) * (1f - farMix) + ((f ushr 8) and 0xFF) * farMix
                 val bgB = (n and 0xFF) * (1f - farMix) + (f and 0xFF) * farMix
 
-                val sr = (s ushr 16) and 0xFF
-                val sg = (s ushr 8) and 0xFF
-                val sb = s and 0xFF
-
-                val rr = (sr * subjAlpha + bgR * (1f - subjAlpha)).toInt().coerceIn(0, 255)
-                val rg = (sg * subjAlpha + bgG * (1f - subjAlpha)).toInt().coerceIn(0, 255)
-                val rb = (sb * subjAlpha + bgB * (1f - subjAlpha)).toInt().coerceIn(0, 255)
+                val rr = (((s ushr 16) and 0xFF) * subjAlpha + bgR * (1f - subjAlpha)).toInt().coerceIn(0, 255)
+                val rg = (((s ushr 8) and 0xFF) * subjAlpha + bgG * (1f - subjAlpha)).toInt().coerceIn(0, 255)
+                val rb = ((s and 0xFF) * subjAlpha + bgB * (1f - subjAlpha)).toInt().coerceIn(0, 255)
                 srcPx[idx] = (0xFF shl 24) or (rr shl 16) or (rg shl 8) or rb
             }
         }
 
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(srcPx, 0, w, 0, 0, w, h)
-        return out
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(srcPx, 0, w, 0, 0, w, h)
+        }
     }
 
     private suspend fun runSegmentation(
@@ -233,28 +518,19 @@ class PortraitProcessor {
             }
     }
 
-    private fun applySpecularBloom(src: Bitmap): Bitmap {
-        val w = src.width
-        val h = src.height
-        val px = IntArray(w * h)
-        src.getPixels(px, 0, w, 0, 0, w, h)
-        for (i in px.indices) {
-            val c = px[i]
-            val r = (c ushr 16) and 0xFF
-            val g = (c ushr 8) and 0xFF
-            val b = c and 0xFF
-            val lum = 0.299f * r + 0.587f * g + 0.114f * b
-            if (lum > 205f) {
-                val boost = 1f + ((lum - 205f) / 50f).pow(1.4f) * 0.25f
-                val nr = (r * boost).toInt().coerceIn(0, 255)
-                val ng = (g * boost).toInt().coerceIn(0, 255)
-                val nb = (b * boost).toInt().coerceIn(0, 255)
-                px[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+    private suspend fun runObjectDetection(
+        detector: com.google.mlkit.vision.objects.ObjectDetector,
+        bitmap: Bitmap
+    ): List<DetectedObject> = suspendCancellableCoroutine { cont ->
+        val image = InputImage.fromBitmap(bitmap, 0)
+        detector.process(image)
+            .addOnSuccessListener { objects ->
+                if (cont.isActive) cont.resume(objects)
             }
-        }
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
-            setPixels(px, 0, w, 0, 0, w, h)
-        }
+            .addOnFailureListener { e ->
+                Log.w(TAG, "Object detection failed", e)
+                if (cont.isActive) cont.resume(emptyList())
+            }
     }
 
     private fun applyRadialFallbackBokeh(source: Bitmap, blurRadius: Float): Bitmap {

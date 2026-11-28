@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.hypercam.camera.*
 import com.hypercam.processing.ImageProcessor
 import com.hypercam.settings.CameraSettings
+import com.hypercam.settings.ImageOutputFormat
 import com.hypercam.settings.SettingsRepository
 import com.hypercam.utils.ExifHelper
 import com.hypercam.utils.MediaSaver
@@ -163,6 +164,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _videoQuality.value = s.videoQuality
                 _gridType.value = s.gridType
                 cameraEngine.setHdrEnabled(s.trueHdrEnabled)
+                syncCapturePipelineOptions()
             }
         }
     }
@@ -181,7 +183,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         portraitPreviewBusy = true
         viewModelScope.launch(Dispatchers.Default) {
             try {
-                val overlay = imageProcessor.portraitProcessor.createLivePreviewBlurOverlay(frame)
+                val overlay = imageProcessor.portraitProcessor.createLivePreviewBlurOverlay(
+                    previewFrame = frame,
+                    aiEnabled = _isAiEnabled.value
+                )
                 _portraitBlurOverlay.value = overlay
             } finally {
                 frame.recycle()
@@ -198,7 +203,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _captureState.value = CaptureState.Error(msg)
         }
         cameraEngine.onPhotoCaptured = { bytes, sensorOrientation, result ->
-            handleCapturedPhoto(bytes, sensorOrientation, result)
+            handleCapturedPayload(
+                CameraEngine.CapturedFramePayload(
+                    jpegBytes = bytes,
+                    sensorOrientation = sensorOrientation,
+                    captureResult = result
+                )
+            )
+        }
+        cameraEngine.onPhotoPayloadCaptured = { payload ->
+            handleCapturedPayload(payload)
         }
         cameraEngine.onFocusStateChanged = { focused ->
             if (focused && _captureState.value == CaptureState.Focusing) {
@@ -236,6 +250,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         orientationListener.disable()
     }
 
+    fun onSurfaceDestroyed() {
+        pauseCamera()
+        cameraEngine.releasePreviewSurface()
+    }
+
     fun resumeCamera() {
         orientationListener.enable()
         val st = previewSurfaceTexture ?: return
@@ -258,23 +277,33 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private fun syncCapturePipelineOptions() {
+        val mode = _currentMode.value
+        val raw = settings.value.imageFormat == ImageOutputFormat.JPEG_RAW
+        cameraEngine.setCapturePipelineOptions(
+            depthEnabled = (mode == CameraMode.PORTRAIT),
+            rawEnabled = raw,
+            burstCount = 1
+        )
+    }
+
     private fun selectBestOutputSize(): Size? {
         val sizes = cameraEngine.getSupportedOutputSizes(ImageFormat.JPEG)
         if (sizes.isEmpty()) return null
-        if (_currentMode.value == CameraMode.HIGHRES_50MP) {
+
+        // Enforce maximum native sensor resolution without downscaling
+        if (_currentMode.value == CameraMode.HIGHRES_50MP || _aspectRatio.value == AspectRatio.RATIO_FULL) {
             return sizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
         }
-        // Pick largest native binned/full output matching selected aspect ratio (or 4:3 for 1:1/FULL)
         val targetRatio = when (_aspectRatio.value) {
             AspectRatio.RATIO_16_9 -> 16f / 9f
             else -> 4f / 3f
         }
         val ratioMatched = sizes.filter {
             val r = it.width.toFloat() / it.height.toFloat()
-            kotlin.math.abs(r - targetRatio) < 0.05f && it.width <= 4608
+            kotlin.math.abs(r - targetRatio) < 0.05f
         }
         return ratioMatched.maxByOrNull { it.width.toLong() * it.height.toLong() }
-            ?: sizes.filter { it.width <= 4608 }.maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?: sizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
     }
 
@@ -302,8 +331,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
             cameraEngine.updatePreviewRequest(_captureConfig.value)
         }
+        syncCapturePipelineOptions()
         val needsReconfigure = (prevMode == CameraMode.HIGHRES_50MP) != (mode == CameraMode.HIGHRES_50MP) ||
-            (prevMode == CameraMode.VIDEO) != (mode == CameraMode.VIDEO)
+            (prevMode == CameraMode.VIDEO) != (mode == CameraMode.VIDEO) ||
+            (prevMode == CameraMode.PORTRAIT) != (mode == CameraMode.PORTRAIT)
         if (needsReconfigure) {
             cameraEngine.reconfigureSession(
                 previewAspectRatio = currentPreviewRatio(),
@@ -344,14 +375,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraEngine.capturePhoto(_captureConfig.value)
     }
 
-    private fun handleCapturedPhoto(bytes: ByteArray, sensorOrientation: Int, result: CaptureResult?) {
+    private fun handleCapturedPayload(payload: CameraEngine.CapturedFramePayload) {
         val capturedMode = _currentMode.value
         val isPortrait = capturedMode == CameraMode.PORTRAIT
         val isFront = cameraEngine.isCurrentCameraFront()
         val currentSettings = settings.value
+        val result = payload.captureResult
 
         if (isPortrait) {
-            // Unblock viewfinder immediately while DSLR bokeh processes in background (~5s)
             _captureState.value = CaptureState.Idle
             _isProcessingPortrait.value = true
         } else {
@@ -359,7 +390,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
-            val startTime = System.currentTimeMillis()
             try {
                 val iso = result?.get(CaptureResult.SENSOR_SENSITIVITY) ?: _manualIso.value
                 val expNs = result?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _manualShutterSpeed.value
@@ -376,8 +406,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                val processed = imageProcessor.processPhoto(
-                    imageData = bytes,
+                val processed = imageProcessor.processPhotoPayload(
+                    primaryBitmap = payload.primaryBitmap,
+                    extraBitmaps = payload.extraBitmaps,
+                    imageData = payload.jpegBytes,
+                    depthMap = payload.depthMap,
+                    captureResult = result,
+                    jpegOrientation = payload.jpegOrientation,
                     mode = capturedMode,
                     config = _captureConfig.value,
                     leicaLook = _selectedFilter.value,
@@ -392,19 +427,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     exifSummary = exifSummary
                 )
 
-                // Ensure thorough background DSLR portrait cadence (~5s) if finished early
-                if (isPortrait) {
-                    val elapsed = System.currentTimeMillis() - startTime
-                    if (elapsed < 4500L) {
-                        delay(4500L - elapsed)
-                    }
-                }
-
                 val fileName = "IMG_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}"
                 val uri = mediaSaver.savePhoto(
                     bitmap = processed,
                     fileName = fileName,
-                    quality = currentSettings.jpegQuality,
+                    quality = currentSettings.jpegQuality.coerceIn(98, 100),
+                    outputFormat = currentSettings.imageFormat,
                     exifMetadata = ExifHelper.CaptureExif(
                         iso = iso,
                         exposureTimeNs = expNs,
@@ -417,8 +445,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _lastCapturedUri.value = uri
                 }
                 processed.recycle()
+
+                // Save optional DNG RAW if captured
+                val rawImg = payload.rawImage
+                val rawChars = payload.rawCharacteristics
+                if (rawImg != null && rawChars != null && result != null) {
+                    mediaSaver.saveRawDng(
+                        rawImage = rawImg,
+                        characteristics = rawChars,
+                        captureResult = result,
+                        fileName = fileName,
+                        orientationDegrees = payload.jpegOrientation
+                    )
+                } else {
+                    rawImg?.close()
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Photo processing failed", e)
+                payload.rawImage?.close()
                 _captureState.value = CaptureState.Error("Processing failed: ${e.message}")
             } finally {
                 if (isPortrait) {
@@ -499,7 +543,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val clamped = zoom.coerceIn(minZ, maxOf(minZ, maxZ))
         _zoomLevel.value = clamped
         _captureConfig.value = _captureConfig.value.copy(zoomRatio = clamped)
-        cameraEngine.setZoom(clamped)
+        if (_isRecording.value) {
+            videoRecorder.setZoom(clamped)
+        } else {
+            cameraEngine.setZoom(clamped)
+        }
     }
 
     fun toggleFlash() {
