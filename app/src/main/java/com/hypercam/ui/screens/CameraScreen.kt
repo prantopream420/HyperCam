@@ -1,14 +1,20 @@
 package com.hypercam.ui.screens
 
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RenderEffect
 import android.graphics.SurfaceTexture
 import android.opengl.GLSurfaceView
+import android.os.Build
 import android.util.Size
 import android.view.TextureView
+import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -29,8 +35,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,6 +50,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hypercam.camera.AspectRatio
 import com.hypercam.camera.CameraMode
 import com.hypercam.camera.FocusPeakingRenderer
+import com.hypercam.processing.ImageProcessor
 import com.hypercam.ui.components.*
 import com.hypercam.ui.theme.*
 import kotlinx.coroutines.delay
@@ -57,8 +66,11 @@ fun CameraScreen(
     viewModel: CameraViewModel = viewModel()
 ) {
     val currentMode by viewModel.currentMode.collectAsState()
+    val settings by viewModel.settings.collectAsState()
     val videoQuality by viewModel.videoQuality.collectAsState()
     val previewSize by viewModel.previewSize.collectAsState()
+    val portraitBlurOverlay by viewModel.portraitBlurOverlay.collectAsState()
+    val isProcessingPortrait by viewModel.isProcessingPortrait.collectAsState()
     val isRecording by viewModel.isRecording.collectAsState()
     val recordingDurationMs by viewModel.recordingDurationMs.collectAsState()
     val zoomLevel by viewModel.zoomLevel.collectAsState()
@@ -83,9 +95,19 @@ fun CameraScreen(
     val flashTrigger by viewModel.flashOverlayTrigger.collectAsState()
 
     var showFilters by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var focusRingPoint by remember { mutableStateOf<Offset?>(null) }
     var showShutterFlash by remember { mutableStateOf(false) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+
+    if (showSettings) {
+        SettingsScreen(
+            settings = settings,
+            onUpdateSettings = { viewModel.updateSettings(it) },
+            onBack = { showSettings = false }
+        )
+        return
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -128,6 +150,38 @@ fun CameraScreen(
         val tv = textureViewRef ?: return@LaunchedEffect
         if (tv.width > 0 && tv.height > 0) {
             applyPreviewTransform(tv, tv.width, tv.height, previewSize)
+        }
+    }
+
+    // Apply real-time Leica color filter to the live TextureView
+    LaunchedEffect(selectedFilter, textureViewRef) {
+        val tv = textureViewRef ?: return@LaunchedEffect
+        val cm = ImageProcessor.previewColorMatrix(selectedFilter)
+        val filter = ColorMatrixColorFilter(cm)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            tv.setRenderEffect(
+                if (selectedFilter == ImageProcessor.LeicaLook.NATURAL) null
+                else RenderEffect.createColorFilterEffect(filter)
+            )
+        } else {
+            val paint = if (selectedFilter == ImageProcessor.LeicaLook.NATURAL) null
+            else Paint().apply { colorFilter = filter }
+            tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
+        }
+    }
+
+    // Live human detection & background blur in Portrait mode viewfinder
+    LaunchedEffect(currentMode, textureViewRef) {
+        if (currentMode != CameraMode.PORTRAIT) return@LaunchedEffect
+        while (true) {
+            val tv = textureViewRef
+            if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                val frame = tv.getBitmap(240, 320)
+                if (frame != null) {
+                    viewModel.processPortraitPreviewFrame(frame)
+                }
+            }
+            delay(100L)
         }
     }
 
@@ -212,6 +266,18 @@ fun CameraScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
+            // 1b. Live Portrait Mode Human-Aware Blur Overlay
+            if (currentMode == CameraMode.PORTRAIT) {
+                portraitBlurOverlay?.let { overlayBmp ->
+                    Image(
+                        bitmap = overlayBmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
             // 2. Focus Peaking OpenGL Overlay (Pro mode)
             if (currentMode == CameraMode.PRO && isFocusPeakingEnabled) {
                 val renderer = remember { FocusPeakingRenderer().apply { isEnabled = true } }
@@ -277,8 +343,29 @@ fun CameraScreen(
             onGridCycle = { viewModel.cycleGrid() },
             onWatermarkToggle = { viewModel.toggleWatermark() },
             onFocusPeakingToggle = { viewModel.toggleFocusPeaking() },
+            onOpenSettings = { showSettings = true },
             modifier = Modifier.align(Alignment.TopCenter)
         )
+
+        // Background DSLR Portrait Processing Pill
+        if (isProcessingPortrait) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.statusBars))
+                    .padding(top = 62.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(OverlayDark)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Processing DSLR Portrait...",
+                    color = LeicaAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
 
         // Recording Timer Pill
         if (isRecording) {
@@ -328,7 +415,10 @@ fun CameraScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(OverlayDark)
-                .navigationBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.displayCutout.union(WindowInsets.navigationBars)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                )
                 .padding(bottom = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -405,7 +495,10 @@ fun CameraScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GalleryPreview(lastMediaUri = lastCapturedUri)
+                GalleryPreview(
+                    lastMediaUri = lastCapturedUri,
+                    galleryOption = settings.defaultGallery
+                )
 
                 ShutterButton(
                     mode = currentMode,

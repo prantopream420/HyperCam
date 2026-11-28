@@ -69,6 +69,8 @@ class CameraEngine(private val context: Context) {
     private var sensorOrientation: Int = 0
     private var deviceOrientationDegrees: Int = 0
     private var targetPreviewAspectRatio: Float = 4f / 3f
+    private var isVideoMode: Boolean = false
+    private var videoStabilizationEnabled: Boolean = true
     private var characteristics: CameraCharacteristics? = null
     private val availableCameras = mutableListOf<CameraInfo>()
 
@@ -143,6 +145,24 @@ class CameraEngine(private val context: Context) {
             (sensorOrientation - deviceOrientationDegrees + 360) % 360
         } else {
             (sensorOrientation + deviceOrientationDegrees) % 360
+        }
+    }
+
+    fun isCurrentCameraFront(): Boolean = getCurrentCameraInfo()?.isFrontCamera == true
+
+    fun setVideoMode(active: Boolean, stabilizationEnabled: Boolean = true) {
+        isVideoMode = active
+        videoStabilizationEnabled = stabilizationEnabled
+    }
+
+    fun pauseSessionForVideo() {
+        try {
+            captureSession?.stopRepeating()
+            captureSession?.close()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error closing preview session for video", e)
+        } finally {
+            captureSession = null
         }
     }
 
@@ -711,9 +731,12 @@ class CameraEngine(private val context: Context) {
         // White Balance
         builder.set(CaptureRequest.CONTROL_AWB_MODE, config.whiteBalance.camera2AwbMode)
 
-        // Optical Image Stabilization
+        // Optical & Video Stabilization
         if (info?.hasOpticalStabilization == true) {
             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+        }
+        if (isVideoMode && videoStabilizationEnabled && info?.hasVideoStabilization == true) {
+            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
         }
 
         // Pipeline quality (High quality for still capture, Fast for smooth 60fps preview)

@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.rememberAsyncImagePainter
+import com.hypercam.settings.GalleryAppOption
 import com.hypercam.ui.theme.HyperCamSurfaceVariant
 import com.hypercam.ui.theme.TextSecondary
 
@@ -31,6 +32,7 @@ import com.hypercam.ui.theme.TextSecondary
 @Composable
 fun GalleryPreview(
     lastMediaUri: Uri?,
+    galleryOption: GalleryAppOption = GalleryAppOption.SYSTEM_DEFAULT,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -42,7 +44,7 @@ fun GalleryPreview(
             .background(HyperCamSurfaceVariant)
             .border(1.5.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
             .clickable {
-                val intent = if (lastMediaUri != null) {
+                val baseIntent = if (lastMediaUri != null) {
                     val mime = context.contentResolver.getType(lastMediaUri)
                         ?: if (lastMediaUri.toString().contains("video")) "video/*" else "image/*"
                     Intent(Intent.ACTION_VIEW).apply {
@@ -54,7 +56,24 @@ fun GalleryPreview(
                         type = "image/*"
                     }
                 }
-                runCatching { context.startActivity(intent) }
+                when (galleryOption) {
+                    GalleryAppOption.GOOGLE_PHOTOS -> {
+                        baseIntent.setPackage(galleryOption.packageName)
+                        val launched = runCatching { context.startActivity(baseIntent) }.isSuccess
+                        if (!launched) {
+                            baseIntent.setPackage(null)
+                            runCatching { context.startActivity(baseIntent) }
+                        }
+                    }
+                    GalleryAppOption.ASK_EVERY_TIME -> {
+                        runCatching {
+                            context.startActivity(Intent.createChooser(baseIntent, "Open with"))
+                        }
+                    }
+                    GalleryAppOption.SYSTEM_DEFAULT -> {
+                        runCatching { context.startActivity(baseIntent) }
+                    }
+                }
             },
         contentAlignment = Alignment.Center
     ) {

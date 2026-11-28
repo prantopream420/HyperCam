@@ -275,57 +275,64 @@ void applyVignette(ImageBuffer& img, float strength) {
 }
 
 // ──────────────────── 6. applyLeicaLook ────────────────────
-// Predefined tone curves + saturation + tint for four Leica film
-// emulations:  0 = Classic Chrome   1 = Monochrom
-//              2 = Vivid            3 = Natural
+// Predefined tone curves + saturation + tint matching ImageProcessor.LeicaLook IDs:
+// 0 = NATURAL, 1 = VIVID, 2 = LEICA_CLASSIC, 3 = LEICA_MONOCHROM,
+// 4 = LEICA_CHROME, 5 = LEICA_WARM
 
-// A simple smooth curve: shadow lift, midtone gamma, highlight roll-off.
+// Balanced film curve: optional gentle shadow lift, gamma contrast, and
+// smooth highlight shoulder roll-off above 0.78 without brightening midtones.
 static inline float filmCurve(float v, float shadowLift, float gamma,
-                              float highlightCompress) {
-    // v in [0,1]
+                              float highlightRoll) {
     v = clampf(v, 0.0f, 1.0f);
-    // Lift shadows
-    v = shadowLift + (1.0f - shadowLift) * v;
-    // Gamma
-    v = std::pow(v, gamma);
-    // Shoulder roll-off (simple Reinhard)
-    v = v / (v + highlightCompress * (1.0f - v));
-    return v;
+    if (shadowLift > 0.0f) {
+        v = shadowLift * (1.0f - v) * (1.0f - v) + v;
+    }
+    if (gamma != 1.0f) {
+        v = std::pow(v, gamma);
+    }
+    if (highlightRoll > 0.0f && v > 0.78f) {
+        float excess = v - 0.78f;
+        float compressed = excess / (1.0f + highlightRoll * excess * 4.0f);
+        v = 0.78f + compressed;
+    }
+    return clampf(v, 0.0f, 1.0f);
 }
 
 void applyLeicaLook(ImageBuffer& img, int lookType) {
     if (!img.data) return;
 
-    // Parameters per look:  shadowLift, gamma, highlightCompress, satMul,
-    //                       rOffset, gOffset, bOffset
     struct LeicaPreset {
         float shadowLift;
         float gamma;
-        float hlCompress;
+        float hlRoll;
         float satMul;
-        float rOff, gOff, bOff;  // per-channel tint (additive, 0-255 scale)
+        float rOff, gOff, bOff;
         bool  mono;
     };
 
-    static const LeicaPreset presets[4] = {
-        // 0 – Classic Chrome: lifted shadows, slightly desaturated, cool-green tint
-        {0.03f, 0.95f, 0.15f, 0.80f,  -3.0f,  2.0f,  5.0f, false},
-        // 1 – Monochrom: full desaturation, contrasty, warm-black tint
-        {0.02f, 0.85f, 0.10f, 0.00f,   3.0f,  1.0f, -2.0f, true },
-        // 2 – Vivid: punchy contrast, high saturation, slightly warm
-        {0.00f, 0.90f, 0.05f, 1.40f,   4.0f,  0.0f, -3.0f, false},
-        // 3 – Natural: gentle curve, neutral saturation, no tint
-        {0.01f, 1.00f, 0.08f, 1.00f,   0.0f,  0.0f,  0.0f, false},
+    static const LeicaPreset presets[6] = {
+        // 0 - NATURAL: true-to-life exposure, no artificial brightening
+        {0.00f, 1.00f, 0.08f, 1.00f,  0.0f,  0.0f,  0.0f, false},
+        // 1 - VIVID: punchy contrast & vibrant colors
+        {0.00f, 1.06f, 0.15f, 1.30f,  3.0f,  0.0f, -2.0f, false},
+        // 2 - LEICA_CLASSIC: rich filmic contrast, slightly warm midtones
+        {0.015f, 1.08f, 0.22f, 0.92f,  3.0f,  1.0f, -3.0f, false},
+        // 3 - LEICA_MONOCHROM: silver-halide high-contrast B&W
+        {0.01f, 1.12f, 0.20f, 0.00f,  0.0f,  0.0f,  0.0f, true },
+        // 4 - LEICA_CHROME: cool-teal shadows, muted saturation
+        {0.02f, 1.04f, 0.25f, 0.80f, -4.0f,  2.0f,  5.0f, false},
+        // 5 - LEICA_WARM: golden hour warmth
+        {0.01f, 1.00f, 0.12f, 1.08f,  8.0f,  2.0f, -8.0f, false},
     };
 
-    int idx = std::min(std::max(lookType, 0), 3);
+    int idx = std::min(std::max(lookType, 0), 5);
     const LeicaPreset& p = presets[idx];
 
-    // Build per-channel LUTs for the tone curve.
+    // Fast skip for NATURAL if only subtle highlight roll-off isn't needed
     uint8_t curveLut[3][256];
     for (int i = 0; i < 256; ++i) {
         float v = i / 255.0f;
-        float curved = filmCurve(v, p.shadowLift, p.gamma, p.hlCompress);
+        float curved = filmCurve(v, p.shadowLift, p.gamma, p.hlRoll);
         curveLut[0][i] = to_u8(curved * 255.0f + p.rOff);
         curveLut[1][i] = to_u8(curved * 255.0f + p.gOff);
         curveLut[2][i] = to_u8(curved * 255.0f + p.bOff);

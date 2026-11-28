@@ -15,6 +15,7 @@ import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import com.hypercam.settings.VideoEncoderOption
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -40,19 +41,13 @@ class VideoRecorder(private val context: Context) {
     fun setupMediaRecorder(
         outputFile: File,
         quality: VideoQuality = VideoQuality.FHD_1080_30,
+        encoderOption: VideoEncoderOption = VideoEncoderOption.HEVC,
         cameraInfo: CameraInfo? = null,
         audioEnabled: Boolean = true,
         orientationHint: Int = 90
     ): Pair<MediaRecorder, Int> {
         release()
         this.outputFile = outputFile
-
-        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(context)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaRecorder()
-        }
 
         val supportedSizes = cameraInfo?.supportedVideoSizes.orEmpty()
         val chosenSize: Size = if (supportedSizes.isEmpty() || supportedSizes.contains(quality.size)) {
@@ -65,42 +60,56 @@ class VideoRecorder(private val context: Context) {
                 ?: Size(1920, 1080)
         }
 
-        val fps = quality.fps
-        val bitRate = when {
-            chosenSize.width >= 3840 && fps >= 60 -> 80_000_000
-            chosenSize.width >= 3840 -> 55_000_000
-            chosenSize.width >= 1920 && fps >= 60 -> 32_000_000
-            chosenSize.width >= 1920 -> 20_000_000
-            else -> 10_000_000
+        fun prepareWith(size: Size, fps: Int, useHevc: Boolean): MediaRecorder {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            val bitRate = when {
+                size.width >= 3840 && fps >= 60 -> 80_000_000
+                size.width >= 3840 -> 55_000_000
+                size.width >= 1920 && fps >= 60 -> 32_000_000
+                size.width >= 1920 -> 20_000_000
+                else -> 10_000_000
+            }
+            recorder.apply {
+                if (audioEnabled) {
+                    setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+                }
+                setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setOutputFile(outputFile.absolutePath)
+                setVideoEncodingBitRate(bitRate)
+                setVideoFrameRate(fps)
+                setVideoSize(size.width, size.height)
+                setVideoEncoder(
+                    if (useHevc) MediaRecorder.VideoEncoder.HEVC
+                    else MediaRecorder.VideoEncoder.H264
+                )
+                if (audioEnabled) {
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioEncodingBitRate(256_000)
+                    setAudioSamplingRate(48_000)
+                }
+                setOrientationHint(orientationHint)
+                prepare()
+            }
+            return recorder
         }
 
-        val useHevc = chosenSize.width >= 3840 || fps >= 60
-
-        recorder.apply {
-            if (audioEnabled) {
-                setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
-            }
-            setVideoSource(MediaRecorder.VideoSource.SURFACE)
-            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            setOutputFile(outputFile.absolutePath)
-            setVideoEncodingBitRate(bitRate)
-            setVideoFrameRate(fps)
-            setVideoSize(chosenSize.width, chosenSize.height)
-            setVideoEncoder(
-                if (useHevc) MediaRecorder.VideoEncoder.HEVC
-                else MediaRecorder.VideoEncoder.H264
-            )
-            if (audioEnabled) {
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(256_000)
-                setAudioSamplingRate(48_000)
-            }
-            setOrientationHint(orientationHint)
-            prepare()
+        val wantHevc = encoderOption == VideoEncoderOption.HEVC
+        val (recorder, actualFps) = try {
+            prepareWith(chosenSize, quality.fps, wantHevc) to quality.fps
+        } catch (e: Exception) {
+            Log.w(TAG, "Primary video profile (${chosenSize} @ ${quality.fps}fps) failed, falling back to 30fps H264", e)
+            val fallbackSize = if (chosenSize.width > 1920 && quality.fps > 30) chosenSize else Size(1920, 1080)
+            prepareWith(fallbackSize, 30, false) to 30
         }
 
         mediaRecorder = recorder
-        return recorder to fps
+        return recorder to actualFps
     }
 
     fun startRecording(
@@ -108,6 +117,8 @@ class VideoRecorder(private val context: Context) {
         previewSurface: Surface,
         outputFile: File,
         quality: VideoQuality = VideoQuality.FHD_1080_30,
+        encoderOption: VideoEncoderOption = VideoEncoderOption.HEVC,
+        stabilizationEnabled: Boolean = true,
         cameraInfo: CameraInfo? = null,
         captureConfig: CaptureConfig = CaptureConfig.AUTO,
         audioEnabled: Boolean = true,
@@ -116,7 +127,14 @@ class VideoRecorder(private val context: Context) {
         onError: ((String) -> Unit)? = null
     ) {
         try {
-            val (recorder, fps) = setupMediaRecorder(outputFile, quality, cameraInfo, audioEnabled, orientationHint)
+            val (recorder, fps) = setupMediaRecorder(
+                outputFile = outputFile,
+                quality = quality,
+                encoderOption = encoderOption,
+                cameraInfo = cameraInfo,
+                audioEnabled = audioEnabled,
+                orientationHint = orientationHint
+            )
             val recorderSurface = recorder.surface
 
             val recordBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
@@ -132,13 +150,13 @@ class VideoRecorder(private val context: Context) {
                 set(CaptureRequest.CONTROL_AWB_MODE, captureConfig.whiteBalance.camera2AwbMode)
                 set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, captureConfig.ev)
 
-                if (cameraInfo?.hasVideoStabilization == true) {
+                if (stabilizationEnabled && cameraInfo?.hasVideoStabilization == true) {
                     set(
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                         CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
                     )
                 }
-                if (cameraInfo?.hasOpticalStabilization == true) {
+                if (stabilizationEnabled && cameraInfo?.hasOpticalStabilization == true) {
                     set(
                         CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                         CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON

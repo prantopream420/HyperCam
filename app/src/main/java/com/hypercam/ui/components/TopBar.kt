@@ -45,6 +45,7 @@ fun TopBar(
     onGridCycle: () -> Unit,
     onWatermarkToggle: () -> Unit,
     onFocusPeakingToggle: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -53,7 +54,10 @@ fun TopBar(
         modifier = modifier
             .fillMaxWidth()
             .background(OverlayDark)
-            .statusBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.displayCutout.union(WindowInsets.statusBars)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+            )
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Row(
@@ -151,6 +155,14 @@ fun TopBar(
                         label = "PEAK",
                         active = isFocusPeakingEnabled,
                         onClick = onFocusPeakingToggle
+                    )
+                }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

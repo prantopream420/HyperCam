@@ -11,8 +11,8 @@ android {
         applicationId = "com.hypercam"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -118,4 +118,7 @@ dependencies {
 
     // Media3 for video
     implementation("androidx.media3:media3-common:1.5.1")
+
+    // ML Kit Selfie / Human Segmentation for Portrait Mode
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 }

@@ -1,6 +1,7 @@
 package com.hypercam.ui.screens
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CaptureResult
@@ -11,16 +12,22 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hypercam.camera.*
 import com.hypercam.processing.ImageProcessor
+import com.hypercam.settings.CameraSettings
+import com.hypercam.settings.SettingsRepository
 import com.hypercam.utils.ExifHelper
 import com.hypercam.utils.MediaSaver
 import com.hypercam.utils.OrientationListener
 import com.hypercam.utils.SoundPlayer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -46,13 +53,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val videoRecorder = VideoRecorder(application)
     private val mediaSaver = MediaSaver(application)
     private val soundPlayer = SoundPlayer(application)
+    private val settingsRepository = SettingsRepository(application)
     val orientationListener = OrientationListener(application)
+
+    val settings: StateFlow<CameraSettings> = settingsRepository.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, CameraSettings())
 
     private var previewSurfaceTexture: SurfaceTexture? = null
     private var timerJob: Job? = null
     private var recordingTimerJob: Job? = null
+    private var portraitPreviewBusy = false
 
     val previewSize: StateFlow<Size> = cameraEngine.previewSize
+
+    private val _portraitBlurOverlay = MutableStateFlow<Bitmap?>(null)
+    val portraitBlurOverlay: StateFlow<Bitmap?> = _portraitBlurOverlay.asStateFlow()
+
+    private val _isProcessingPortrait = MutableStateFlow(false)
+    val isProcessingPortrait: StateFlow<Boolean> = _isProcessingPortrait.asStateFlow()
 
     private val _currentMode = MutableStateFlow(CameraMode.PHOTO)
     val currentMode: StateFlow<CameraMode> = _currentMode.asStateFlow()
@@ -137,6 +155,38 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         setupEngineCallbacks()
         viewModelScope.launch {
             _lastCapturedUri.value = mediaSaver.getLastCapturedMediaUri()
+        }
+        viewModelScope.launch {
+            settings.collect { s ->
+                _isHdrEnabled.value = s.trueHdrEnabled
+                _isWatermarkEnabled.value = s.watermarkEnabled
+                _videoQuality.value = s.videoQuality
+                _gridType.value = s.gridType
+                cameraEngine.setHdrEnabled(s.trueHdrEnabled)
+            }
+        }
+    }
+
+    fun updateSettings(transform: (CameraSettings) -> CameraSettings) {
+        viewModelScope.launch {
+            settingsRepository.update(transform)
+        }
+    }
+
+    fun processPortraitPreviewFrame(frame: Bitmap) {
+        if (portraitPreviewBusy || _currentMode.value != CameraMode.PORTRAIT) {
+            frame.recycle()
+            return
+        }
+        portraitPreviewBusy = true
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val overlay = imageProcessor.portraitProcessor.createLivePreviewBlurOverlay(frame)
+                _portraitBlurOverlay.value = overlay
+            } finally {
+                frame.recycle()
+                portraitPreviewBusy = false
+            }
         }
     }
 
@@ -232,6 +282,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_isRecording.value) return
         val prevMode = _currentMode.value
         _currentMode.value = mode
+        if (mode != CameraMode.PORTRAIT) {
+            _portraitBlurOverlay.value = null
+        }
+        cameraEngine.setVideoMode(
+            active = mode == CameraMode.VIDEO,
+            stabilizationEnabled = settings.value.videoStabilizationEnabled
+        )
         if (mode != CameraMode.PRO) {
             // Reset manual overrides when leaving Pro mode
             _manualIso.value = null
@@ -281,13 +338,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (state == CaptureState.Capturing || state == CaptureState.Processing) return
         _captureState.value = CaptureState.Capturing
         _flashOverlayTrigger.value = System.currentTimeMillis()
-        soundPlayer.playShutterClick()
+        if (settings.value.shutterSoundEnabled) {
+            soundPlayer.playShutterClick()
+        }
         cameraEngine.capturePhoto(_captureConfig.value)
     }
 
     private fun handleCapturedPhoto(bytes: ByteArray, sensorOrientation: Int, result: CaptureResult?) {
-        viewModelScope.launch {
+        val capturedMode = _currentMode.value
+        val isPortrait = capturedMode == CameraMode.PORTRAIT
+        val isFront = cameraEngine.isCurrentCameraFront()
+        val currentSettings = settings.value
+
+        if (isPortrait) {
+            // Unblock viewfinder immediately while DSLR bokeh processes in background (~5s)
+            _captureState.value = CaptureState.Idle
+            _isProcessingPortrait.value = true
+        } else {
             _captureState.value = CaptureState.Processing
+        }
+
+        viewModelScope.launch {
+            val startTime = System.currentTimeMillis()
             try {
                 val iso = result?.get(CaptureResult.SENSOR_SENSITIVITY) ?: _manualIso.value
                 val expNs = result?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _manualShutterSpeed.value
@@ -306,21 +378,33 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
                 val processed = imageProcessor.processPhoto(
                     imageData = bytes,
-                    sensorOrientation = sensorOrientation,
-                    mode = _currentMode.value,
+                    mode = capturedMode,
                     config = _captureConfig.value,
                     leicaLook = _selectedFilter.value,
                     hdrEnabled = _isHdrEnabled.value,
                     aiEnabled = _isAiEnabled.value,
                     aspectRatio = _aspectRatio.value,
+                    isFrontCamera = isFront,
+                    mirrorFront = currentSettings.frontMirrorEnabled,
+                    colorProfile = currentSettings.colorProfile,
                     watermarkEnabled = _isWatermarkEnabled.value,
+                    watermarkStyle = currentSettings.watermarkStyle,
                     exifSummary = exifSummary
                 )
+
+                // Ensure thorough background DSLR portrait cadence (~5s) if finished early
+                if (isPortrait) {
+                    val elapsed = System.currentTimeMillis() - startTime
+                    if (elapsed < 4500L) {
+                        delay(4500L - elapsed)
+                    }
+                }
 
                 val fileName = "IMG_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}"
                 val uri = mediaSaver.savePhoto(
                     bitmap = processed,
                     fileName = fileName,
+                    quality = currentSettings.jpegQuality,
                     exifMetadata = ExifHelper.CaptureExif(
                         iso = iso,
                         exposureTimeNs = expNs,
@@ -337,25 +421,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 Log.e(TAG, "Photo processing failed", e)
                 _captureState.value = CaptureState.Error("Processing failed: ${e.message}")
             } finally {
-                _captureState.value = CaptureState.Idle
+                if (isPortrait) {
+                    _isProcessingPortrait.value = false
+                } else {
+                    _captureState.value = CaptureState.Idle
+                }
             }
         }
     }
 
     fun startVideoRecording() {
+        if (_isRecording.value) return
         val device = cameraEngine.getCameraDevice() ?: return
         val surface = cameraEngine.getPreviewSurface() ?: return
         val tempFile = File(getApplication<Application>().cacheDir, "VID_${System.currentTimeMillis()}.mp4")
+        val currentSettings = settings.value
 
-        soundPlayer.playVideoStart()
+        // Cleanly tear down preview session before starting TEMPLATE_RECORD session
+        cameraEngine.pauseSessionForVideo()
+        if (currentSettings.shutterSoundEnabled) {
+            soundPlayer.playVideoStart()
+        }
         videoRecorder.startRecording(
             cameraDevice = device,
             previewSurface = surface,
             outputFile = tempFile,
             quality = _videoQuality.value,
+            encoderOption = currentSettings.videoEncoder,
+            stabilizationEnabled = currentSettings.videoStabilizationEnabled,
             cameraInfo = _currentCameraInfo.value,
             captureConfig = _captureConfig.value,
-            audioEnabled = true,
+            audioEnabled = currentSettings.recordAudioEnabled,
             orientationHint = cameraEngine.getJpegOrientation(),
             onStarted = {
                 _isRecording.value = true
