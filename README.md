@@ -11,6 +11,8 @@
 
 ---
 
+> See [CHANGELOG.md](CHANGELOG.md) for the full version history.
+
 ## ✨ Features
 
 ### 📷 Camera Modes
@@ -51,8 +53,24 @@
 - Customizable: device name, date/time, GPS, focal length
 - Three styles: Leica, Minimal, Classic
 
+### 🌙 Advanced Low-Light & HDR (v1.3.1)
+- **Multi-frame YUV burst capture** — 4–5 frame stacks fused for detail and reduced noise
+- **HDR exposure bracketing** — EV 0 / −1.3 / +1.0 stops merged with ghost rejection
+- **Vivo X-series style denoising** — separated YCbCr NDK pipeline: luma bilateral filter + 5×5 chroma guidance
+- **Noise-floor-gated micro-clarity** — crisp edges without over-sharpening artefacts
+
+### 🎥 Smooth Zoom & Multi-Lens (v1.3.1)
+- **Quintic smoothstep interpolation** — `s(u) = 6u⁵ − 15u⁴ + 10u³` with log-space perceptual zoom
+- **Adaptive transition duration** — 220–460 ms scaled to zoom delta
+- **Android 17+ background lens warming** — all physical lenses stay open during video for instant, lag-free switching
+
+### 📼 LOG Video (v1.3.1)
+- Logarithmic tone-curve capture for maximum dynamic range in post-production
+- Flat-log live viewfinder preview; `LOG` pill indicator in top bar
+- Up to 105 Mbps bitrate with edge-mode off and high-quality NR
+
 ### ⚡ Performance
-- Native C++ image processing via NDK (3D LUT, bilateral NR, unsharp mask)
+- Native C++ image processing via NDK (3D LUT, bilateral NR, unsharp mask, HDR fusion)
 - Zero-copy bitmap processing via JNI
 - Hardware-accelerated OpenGL ES rendering
 - Background thread for all Camera2 operations
@@ -84,7 +102,7 @@ HyperCam/
 
 ```bash
 # Clone
-git clone https://github.com/user/HyperCam.git
+git clone https://github.com/prantopream420/HyperCam.git
 cd HyperCam
 
 # Build debug APK
