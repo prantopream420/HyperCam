@@ -1,12 +1,15 @@
 package com.hypercam.camera
 
 import android.content.Context
+import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
+import android.hardware.camera2.params.TonemapCurve
+import android.media.ImageReader
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -40,6 +43,7 @@ class VideoRecorder(private val context: Context) {
     private var startTimeMs = 0L
     private var accumulatedDurationMs = 0L
     private val sessionExecutor = Executors.newSingleThreadExecutor()
+    private val physicalWarmupReaders = mutableListOf<ImageReader>()
 
     fun setupMediaRecorder(
         outputFile: File,
@@ -47,7 +51,8 @@ class VideoRecorder(private val context: Context) {
         encoderOption: VideoEncoderOption = VideoEncoderOption.HEVC,
         cameraInfo: CameraInfo? = null,
         audioEnabled: Boolean = true,
-        orientationHint: Int = 90
+        orientationHint: Int = 90,
+        logVideoEnabled: Boolean = false
     ): Pair<MediaRecorder, Int> {
         release()
         this.outputFile = outputFile
@@ -70,13 +75,14 @@ class VideoRecorder(private val context: Context) {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
             }
-            val bitRate = when {
+            val baseBitRate = when {
                 size.width >= 3840 && fps >= 60 -> 80_000_000
                 size.width >= 3840 -> 55_000_000
                 size.width >= 1920 && fps >= 60 -> 32_000_000
                 size.width >= 1920 -> 20_000_000
                 else -> 10_000_000
             }
+            val bitRate = if (logVideoEnabled) (baseBitRate * 1.35f).toInt().coerceAtMost(105_000_000) else baseBitRate
             recorder.apply {
                 if (audioEnabled) {
                     setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
@@ -126,6 +132,8 @@ class VideoRecorder(private val context: Context) {
         captureConfig: CaptureConfig = CaptureConfig.AUTO,
         audioEnabled: Boolean = true,
         orientationHint: Int = 90,
+        logVideoEnabled: Boolean = false,
+        physicalCameraIds: Set<String> = emptySet(),
         onStarted: (() -> Unit)? = null,
         onError: ((String) -> Unit)? = null
     ) {
@@ -136,7 +144,8 @@ class VideoRecorder(private val context: Context) {
                 encoderOption = encoderOption,
                 cameraInfo = cameraInfo,
                 audioEnabled = audioEnabled,
-                orientationHint = orientationHint
+                orientationHint = orientationHint,
+                logVideoEnabled = logVideoEnabled
             )
             val recorderSurface = recorder.surface
 
@@ -172,44 +181,75 @@ class VideoRecorder(private val context: Context) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
                 }
+
+                if (logVideoEnabled) {
+                    // Wide-dynamic-range logarithmic tone curve (HyperLog) + disable artificial oversharpening
+                    runCatching {
+                        val logPoints = floatArrayOf(
+                            0.00f, 0.06f,
+                            0.04f, 0.17f,
+                            0.10f, 0.29f,
+                            0.20f, 0.43f,
+                            0.35f, 0.57f,
+                            0.55f, 0.70f,
+                            0.78f, 0.82f,
+                            1.00f, 0.92f
+                        )
+                        set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+                        set(CaptureRequest.TONEMAP_CURVE, TonemapCurve(logPoints, logPoints, logPoints))
+                    }
+                    set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_OFF)
+                    set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                }
             }
             activeRecordBuilder = recordBuilder
             activeCameraInfo = cameraInfo
 
-            val callback = object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    recordSession = session
-                    try {
-                        session.setRepeatingRequest(
-                            recordBuilder.build(),
-                            null,
-                            Handler(Looper.getMainLooper())
-                        )
-                        recorder.start()
-                        isRecordingState = true
-                        isPausedState = false
-                        startTimeMs = System.currentTimeMillis()
-                        accumulatedDurationMs = 0L
-                        onStarted?.invoke()
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to start MediaRecorder", e)
-                        onError?.invoke("Recording failed: ${e.message}")
+            fun createSessionWithOutputs(
+                outputs: List<OutputConfiguration>,
+                isFallback: Boolean
+            ) {
+                val callback = object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        recordSession = session
+                        try {
+                            session.setRepeatingRequest(
+                                recordBuilder.build(),
+                                null,
+                                Handler(Looper.getMainLooper())
+                            )
+                            recorder.start()
+                            isRecordingState = true
+                            isPausedState = false
+                            startTimeMs = System.currentTimeMillis()
+                            accumulatedDurationMs = 0L
+                            onStarted?.invoke()
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to start MediaRecorder", e)
+                            onError?.invoke("Recording failed: ${e.message}")
+                            release()
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        if (!isFallback) {
+                            Log.w(TAG, "Android 17+ multi-lens video session rejected by HAL, falling back to standard outputs")
+                            closePhysicalWarmupReaders()
+                            createSessionWithOutputs(
+                                listOf(
+                                    OutputConfiguration(previewSurface),
+                                    OutputConfiguration(recorderSurface)
+                                ),
+                                isFallback = true
+                            )
+                            return
+                        }
+                        Log.e(TAG, "Video session configuration failed")
+                        onError?.invoke("Failed to configure video session")
                         release()
                     }
                 }
 
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    Log.e(TAG, "Video session configuration failed")
-                    onError?.invoke("Failed to configure video session")
-                    release()
-                }
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val outputs = listOf(
-                    OutputConfiguration(previewSurface),
-                    OutputConfiguration(recorderSurface)
-                )
                 cameraDevice.createCaptureSession(
                     SessionConfiguration(
                         SessionConfiguration.SESSION_REGULAR,
@@ -218,11 +258,82 @@ class VideoRecorder(private val context: Context) {
                         callback
                     )
                 )
+            }
+
+            if (Build.VERSION.SDK_INT >= 37 && physicalCameraIds.size > 1) {
+                val baseOutputs = mutableListOf(
+                    OutputConfiguration(previewSurface),
+                    OutputConfiguration(recorderSurface)
+                )
+                physicalCameraIds.take(3).forEach { physId ->
+                    try {
+                        val reader = ImageReader.newInstance(64, 48, ImageFormat.YUV_420_888, 2).apply {
+                            setOnImageAvailableListener({ r ->
+                                r.acquireLatestImage()?.close()
+                            }, Handler(Looper.getMainLooper()))
+                        }
+                        physicalWarmupReaders.add(reader)
+                        val physConfig = OutputConfiguration(reader.surface).apply {
+                            setPhysicalCameraId(physId)
+                        }
+                        baseOutputs.add(physConfig)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Skipping physical warmup stream for lens $physId", e)
+                    }
+                }
+                try {
+                    createSessionWithOutputs(baseOutputs, isFallback = false)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Multi-lens SessionConfiguration failed, using standard outputs", e)
+                    closePhysicalWarmupReaders()
+                    createSessionWithOutputs(
+                        listOf(
+                            OutputConfiguration(previewSurface),
+                            OutputConfiguration(recorderSurface)
+                        ),
+                        isFallback = true
+                    )
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                createSessionWithOutputs(
+                    listOf(
+                        OutputConfiguration(previewSurface),
+                        OutputConfiguration(recorderSurface)
+                    ),
+                    isFallback = true
+                )
             } else {
                 @Suppress("DEPRECATION")
                 cameraDevice.createCaptureSession(
                     listOf(previewSurface, recorderSurface),
-                    callback,
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(session: CameraCaptureSession) {
+                            recordSession = session
+                            try {
+                                session.setRepeatingRequest(
+                                    recordBuilder.build(),
+                                    null,
+                                    Handler(Looper.getMainLooper())
+                                )
+                                recorder.start()
+                                isRecordingState = true
+                                isPausedState = false
+                                startTimeMs = System.currentTimeMillis()
+                                accumulatedDurationMs = 0L
+                                onStarted?.invoke()
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Failed to start MediaRecorder", e)
+                                onError?.invoke("Recording failed: ${e.message}")
+                                release()
+                            }
+                        }
+
+                        override fun onConfigureFailed(session: CameraCaptureSession) {
+                            Log.e(TAG, "Video session configuration failed")
+                            onError?.invoke("Failed to configure video session")
+                            release()
+                        }
+                    },
                     Handler(Looper.getMainLooper())
                 )
             }
@@ -305,10 +416,22 @@ class VideoRecorder(private val context: Context) {
         }
     }
 
+    private fun closePhysicalWarmupReaders() {
+        physicalWarmupReaders.forEach { reader ->
+            try {
+                reader.close()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error closing physical warmup reader", e)
+            }
+        }
+        physicalWarmupReaders.clear()
+    }
+
     fun release() {
         try {
             recordSession?.close()
             recordSession = null
+            closePhysicalWarmupReaders()
             mediaRecorder?.reset()
             mediaRecorder?.release()
         } catch (e: Exception) {

@@ -50,6 +50,7 @@ data class CameraSettings(
     val videoEncoder: VideoEncoderOption = VideoEncoderOption.HEVC,
     val videoStabilizationEnabled: Boolean = true,
     val recordAudioEnabled: Boolean = true,
+    val logVideoEnabled: Boolean = false,
     val defaultGallery: GalleryAppOption = GalleryAppOption.SYSTEM_DEFAULT,
     val shutterSoundEnabled: Boolean = true,
     val gridType: GridType = GridType.NONE
@@ -69,6 +70,7 @@ class SettingsRepository(private val context: Context) {
         val VIDEO_ENCODER = stringPreferencesKey("video_encoder")
         val VIDEO_STAB = booleanPreferencesKey("video_stab")
         val RECORD_AUDIO = booleanPreferencesKey("record_audio")
+        val LOG_VIDEO = booleanPreferencesKey("log_video")
         val DEFAULT_GALLERY = stringPreferencesKey("default_gallery")
         val SHUTTER_SOUND = booleanPreferencesKey("shutter_sound")
         val GRID_TYPE = stringPreferencesKey("grid_type")
@@ -92,6 +94,7 @@ class SettingsRepository(private val context: Context) {
                 ?: VideoEncoderOption.HEVC,
             videoStabilizationEnabled = prefs[Keys.VIDEO_STAB] ?: true,
             recordAudioEnabled = prefs[Keys.RECORD_AUDIO] ?: true,
+            logVideoEnabled = prefs[Keys.LOG_VIDEO] ?: false,
             defaultGallery = prefs[Keys.DEFAULT_GALLERY]?.let { runCatching { GalleryAppOption.valueOf(it) }.getOrNull() }
                 ?: GalleryAppOption.SYSTEM_DEFAULT,
             shutterSoundEnabled = prefs[Keys.SHUTTER_SOUND] ?: true,
@@ -119,6 +122,7 @@ class SettingsRepository(private val context: Context) {
                     ?: VideoEncoderOption.HEVC,
                 videoStabilizationEnabled = prefs[Keys.VIDEO_STAB] ?: true,
                 recordAudioEnabled = prefs[Keys.RECORD_AUDIO] ?: true,
+                logVideoEnabled = prefs[Keys.LOG_VIDEO] ?: false,
                 defaultGallery = prefs[Keys.DEFAULT_GALLERY]?.let { runCatching { GalleryAppOption.valueOf(it) }.getOrNull() }
                     ?: GalleryAppOption.SYSTEM_DEFAULT,
                 shutterSoundEnabled = prefs[Keys.SHUTTER_SOUND] ?: true,
@@ -137,6 +141,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.VIDEO_ENCODER] = next.videoEncoder.name
             prefs[Keys.VIDEO_STAB] = next.videoStabilizationEnabled
             prefs[Keys.RECORD_AUDIO] = next.recordAudioEnabled
+            prefs[Keys.LOG_VIDEO] = next.logVideoEnabled
             prefs[Keys.DEFAULT_GALLERY] = next.defaultGallery.name
             prefs[Keys.SHUTTER_SOUND] = next.shutterSoundEnabled
             prefs[Keys.GRID_TYPE] = next.gridType.name

@@ -2,7 +2,6 @@ package com.hypercam.ui.screens
 
 import android.app.Activity
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RenderEffect
 import android.graphics.SurfaceTexture
@@ -47,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.hypercam.ui.utils.applyPreviewTransform
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -73,6 +73,7 @@ fun CameraScreen(
     val settings by viewModel.settings.collectAsState()
     val videoQuality by viewModel.videoQuality.collectAsState()
     val previewSize by viewModel.previewSize.collectAsState()
+    val sensorOrientation by viewModel.sensorOrientation.collectAsState()
     val portraitBlurOverlay by viewModel.portraitBlurOverlay.collectAsState()
     val isProcessingPortrait by viewModel.isProcessingPortrait.collectAsState()
     val isRecording by viewModel.isRecording.collectAsState()
@@ -87,6 +88,7 @@ fun CameraScreen(
     val selectedFilter by viewModel.selectedFilter.collectAsState()
     val isFocusPeakingEnabled by viewModel.isFocusPeakingEnabled.collectAsState()
     val isWatermarkEnabled by viewModel.isWatermarkEnabled.collectAsState()
+    val isLogVideoEnabled by viewModel.logVideoEnabled.collectAsState()
     val lastCapturedUri by viewModel.lastCapturedUri.collectAsState()
     val captureState by viewModel.captureState.collectAsState()
     val currentCameraInfo by viewModel.currentCameraInfo.collectAsState()
@@ -165,26 +167,48 @@ fun CameraScreen(
         label = "shutterFlash"
     )
 
-    // Re-apply aspect-preserving transform whenever previewSize or aspectRatio changes
-    LaunchedEffect(previewSize, aspectRatio, currentMode, textureViewRef) {
+    // Re-apply aspect-preserving transform whenever previewSize, aspectRatio, mode, recording state, or sensor orientation changes
+    LaunchedEffect(previewSize, aspectRatio, currentMode, isRecording, sensorOrientation, textureViewRef) {
         val tv = textureViewRef ?: return@LaunchedEffect
         if (tv.width > 0 && tv.height > 0) {
-            applyPreviewTransform(tv, tv.width, tv.height, previewSize)
+            applyPreviewTransform(
+                textureView = tv,
+                previewSize = previewSize,
+                sensorOrientation = sensorOrientation
+            )
         }
     }
 
-    // Apply real-time Leica color filter to the live TextureView
-    LaunchedEffect(selectedFilter, textureViewRef) {
+    // Apply real-time Leica color filter (or flat LOG preview curve in LOG Video mode) to the live TextureView
+    LaunchedEffect(selectedFilter, currentMode, isLogVideoEnabled, textureViewRef) {
         val tv = textureViewRef ?: return@LaunchedEffect
-        val cm = ImageProcessor.previewColorMatrix(selectedFilter)
+        val isLogActive = (currentMode == CameraMode.VIDEO && isLogVideoEnabled)
+        val cm = if (isLogActive) {
+            android.graphics.ColorMatrix().apply {
+                setSaturation(0.58f)
+                postConcat(
+                    android.graphics.ColorMatrix(
+                        floatArrayOf(
+                            0.84f, 0f, 0f, 0f, 18f,
+                            0f, 0.84f, 0f, 0f, 18f,
+                            0f, 0f, 0.84f, 0f, 18f,
+                            0f, 0f, 0f, 1f, 0f
+                        )
+                    )
+                )
+            }
+        } else {
+            ImageProcessor.previewColorMatrix(selectedFilter)
+        }
         val filter = ColorMatrixColorFilter(cm)
+        val useEffect = isLogActive || selectedFilter != ImageProcessor.LeicaLook.NATURAL
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             tv.setRenderEffect(
-                if (selectedFilter == ImageProcessor.LeicaLook.NATURAL) null
+                if (!useEffect) null
                 else RenderEffect.createColorFilterEffect(filter)
             )
         } else {
-            val paint = if (selectedFilter == ImageProcessor.LeicaLook.NATURAL) null
+            val paint = if (!useEffect) null
             else Paint().apply { colorFilter = filter }
             tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
         }
@@ -222,6 +246,9 @@ fun CameraScreen(
     }
 
     val currentZoomState by rememberUpdatedState(zoomLevel)
+    val latestPreviewSize by rememberUpdatedState(previewSize)
+    val latestSensorOrientation by rememberUpdatedState(sensorOrientation)
+    val latestIsRecording by rememberUpdatedState(isRecording)
 
     Box(
         modifier = Modifier
@@ -258,11 +285,17 @@ fun CameraScreen(
                 factory = { ctx ->
                     TextureView(ctx).apply {
                         textureViewRef = this
-                        addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                        var lastTransformKey: String? = null
+                        addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                             val w = right - left
                             val h = bottom - top
                             if (w > 0 && h > 0 && (w != (oldRight - oldLeft) || h != (oldBottom - oldTop))) {
-                                applyPreviewTransform(this, w, h, previewSize)
+                                applyPreviewTransform(
+                                    textureView = this,
+                                    previewSize = latestPreviewSize,
+                                    sensorOrientation = latestSensorOrientation
+                                )
+                                lastTransformKey = "$w:$h:${latestPreviewSize.width}x${latestPreviewSize.height}:$latestSensorOrientation:$latestIsRecording"
                             }
                         }
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -272,7 +305,12 @@ fun CameraScreen(
                                 height: Int
                             ) {
                                 viewModel.initializeCamera(surface)
-                                applyPreviewTransform(this@apply, width, height, previewSize)
+                                applyPreviewTransform(
+                                    textureView = this@apply,
+                                    previewSize = latestPreviewSize,
+                                    sensorOrientation = latestSensorOrientation
+                                )
+                                lastTransformKey = "$width:$height:${latestPreviewSize.width}x${latestPreviewSize.height}:$latestSensorOrientation:$latestIsRecording"
                             }
 
                             override fun onSurfaceTextureSizeChanged(
@@ -280,7 +318,12 @@ fun CameraScreen(
                                 width: Int,
                                 height: Int
                             ) {
-                                applyPreviewTransform(this@apply, width, height, previewSize)
+                                applyPreviewTransform(
+                                    textureView = this@apply,
+                                    previewSize = latestPreviewSize,
+                                    sensorOrientation = latestSensorOrientation
+                                )
+                                lastTransformKey = "$width:$height:${latestPreviewSize.width}x${latestPreviewSize.height}:$latestSensorOrientation:$latestIsRecording"
                             }
 
                             override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -288,7 +331,17 @@ fun CameraScreen(
                                 return true
                             }
 
-                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                                val key = "${this@apply.width}:${this@apply.height}:${latestPreviewSize.width}x${latestPreviewSize.height}:$latestSensorOrientation:$latestIsRecording"
+                                if (key != lastTransformKey) {
+                                    applyPreviewTransform(
+                                        textureView = this@apply,
+                                        previewSize = latestPreviewSize,
+                                        sensorOrientation = latestSensorOrientation
+                                    )
+                                    lastTransformKey = key
+                                }
+                            }
                         }
                     }
                 },
@@ -362,6 +415,7 @@ fun CameraScreen(
             gridType = gridType,
             isWatermarkEnabled = isWatermarkEnabled,
             isFocusPeakingEnabled = isFocusPeakingEnabled,
+            isLogVideoEnabled = isLogVideoEnabled,
             currentMode = currentMode,
             onFlashToggle = { viewModel.toggleFlash() },
             onHdrToggle = { viewModel.toggleHdr() },
@@ -372,6 +426,7 @@ fun CameraScreen(
             onGridCycle = { viewModel.cycleGrid() },
             onWatermarkToggle = { viewModel.toggleWatermark() },
             onFocusPeakingToggle = { viewModel.toggleFocusPeaking() },
+            onLogVideoToggle = { viewModel.toggleLogVideo() },
             onOpenSettings = {
                 showMoreMenu = false
                 showSettings = true
@@ -469,7 +524,7 @@ fun CameraScreen(
                     minZoom = currentCameraInfo?.minZoom ?: 1.0f,
                     maxZoom = currentCameraInfo?.maxZoom ?: 8.0f,
                     isRecording = isRecording,
-                    onZoomChanged = { viewModel.setZoom(it) }
+                    onZoomChanged = { z, animate -> viewModel.setZoom(z, animate) }
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 IconButton(
@@ -574,37 +629,4 @@ fun CameraScreen(
             )
         }
     }
-}
-
-/**
- * Applies a center-crop aspect-preserving Matrix to [textureView] so the
- * Camera2 preview stream never stretches or squishes inside any container ratio.
- */
-private fun applyPreviewTransform(
-    textureView: TextureView,
-    viewWidth: Int,
-    viewHeight: Int,
-    previewSize: Size
-) {
-    if (viewWidth <= 0 || viewHeight <= 0 || previewSize.width <= 0 || previewSize.height <= 0) return
-
-    val matrix = Matrix()
-    // In portrait, camera sensor stream (width > height) maps to (height x width) on screen
-    val bufferPortraitW = previewSize.height.toFloat()
-    val bufferPortraitH = previewSize.width.toFloat()
-    val naturalRatio = bufferPortraitW / bufferPortraitH
-    val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
-
-    val scaleX: Float
-    val scaleY: Float
-    if (viewRatio > naturalRatio) {
-        scaleX = 1f
-        scaleY = viewRatio / naturalRatio
-    } else {
-        scaleX = naturalRatio / viewRatio
-        scaleY = 1f
-    }
-
-    matrix.setScale(scaleX, scaleY, viewWidth / 2f, viewHeight / 2f)
-    textureView.setTransform(matrix)
 }

@@ -166,6 +166,12 @@ fun SettingsScreen(
                         checked = settings.recordAudioEnabled,
                         onCheckedChange = { v -> onUpdateSettings { it.copy(recordAudioEnabled = v) } }
                     )
+                    SettingsSwitchRow(
+                        title = "LOG Video (Flat Profile)",
+                        subtitle = "Wide-dynamic-range logarithmic curve for color grading",
+                        checked = settings.logVideoEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(logVideoEnabled = v) } }
+                    )
                 }
             }
 
@@ -202,7 +208,7 @@ fun SettingsScreen(
 
             item {
                 Text(
-                    text = "HyperCam v1.2.1  •  Saved to DCIM/HyperCam",
+                    text = "HyperCam v1.3.1  •  Saved to DCIM/HyperCam",
                     color = TextSecondary,
                     fontSize = 12.sp,
                     modifier = Modifier

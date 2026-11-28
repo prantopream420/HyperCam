@@ -123,14 +123,14 @@ class ImageProcessor(private val context: Context) {
 
         // 1. Multi-frame temporal + YCbCr luma/chroma spatial denoising in NDK C++
         val lumaNr = when {
-            isHighRes && alignedExtras.isEmpty() -> 0.05f
-            mode == CameraMode.NIGHT -> ((iso - 80f) / 1000f).coerceIn(0.25f, 0.78f)
-            else -> ((iso - 100f) / 1600f).coerceIn(0.08f, 0.55f)
+            isHighRes && alignedExtras.isEmpty() -> 0.08f
+            mode == CameraMode.NIGHT -> ((iso - 50f) / 850f).coerceIn(0.32f, 0.85f)
+            else -> ((iso - 50f) / 1100f).coerceIn(0.18f, 0.68f)
         }
         val chromaNr = when {
-            isHighRes && alignedExtras.isEmpty() -> 0.15f
-            mode == CameraMode.NIGHT -> ((iso - 60f) / 700f).coerceIn(0.35f, 0.92f)
-            else -> ((iso - 80f) / 900f).coerceIn(0.18f, 0.85f)
+            isHighRes && alignedExtras.isEmpty() -> 0.22f
+            mode == CameraMode.NIGHT -> ((iso - 40f) / 600f).coerceIn(0.45f, 0.96f)
+            else -> ((iso - 40f) / 720f).coerceIn(0.34f, 0.90f)
         }
 
         val allFrames = (listOf(bitmap) + alignedExtras).toTypedArray()
@@ -144,19 +144,23 @@ class ImageProcessor(private val context: Context) {
             alignedExtras.forEach { it.recycle() }
         }
 
-        // 2. HyperOS Color Science, HDR Tone Mapping & Highlight Roll-off
+        // 2. Vivo X-series / HyperOS Color Science, HDR Tone Mapping & Highlight Roll-off
         val hdrStrength = when {
-            mode == CameraMode.NIGHT -> 0.85f
-            hdrEnabled -> 0.75f
-            else -> 0.30f
+            mode == CameraMode.NIGHT -> 0.88f
+            hdrEnabled -> 0.78f
+            else -> 0.34f
         }
         val contrast = when {
-            mode == CameraMode.NIGHT -> 1.08f
-            hdrEnabled -> 1.06f
-            else -> 1.04f
+            mode == CameraMode.NIGHT -> 1.10f
+            hdrEnabled -> 1.08f
+            else -> 1.05f
         }
-        val saturation = if (aiEnabled) 1.07f else 1.03f
-        val clarity = if (mode == CameraMode.PORTRAIT) 0.10f else 0.18f
+        val saturation = if (aiEnabled) 1.08f else 1.04f
+        val clarity = when {
+            mode == CameraMode.PORTRAIT -> 0.14f
+            alignedExtras.isNotEmpty() -> 0.26f
+            else -> 0.20f
+        }
 
         if (!NativeProcessor.applyHyperOsToneAndColorSafe(bitmap, hdrStrength, contrast, saturation, clarity)) {
             NativeProcessor.processImageSafe(

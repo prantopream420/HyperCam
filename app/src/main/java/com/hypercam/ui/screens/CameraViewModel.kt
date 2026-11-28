@@ -63,9 +63,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var previewSurfaceTexture: SurfaceTexture? = null
     private var timerJob: Job? = null
     private var recordingTimerJob: Job? = null
+    private var zoomAnimJob: Job? = null
+    private var lastZoomUpdateNs: Long = 0L
     private var portraitPreviewBusy = false
 
     val previewSize: StateFlow<Size> = cameraEngine.previewSize
+    val sensorOrientation: StateFlow<Int> = cameraEngine.sensorOrientationFlow
 
     private val _portraitBlurOverlay = MutableStateFlow<Bitmap?>(null)
     val portraitBlurOverlay: StateFlow<Bitmap?> = _portraitBlurOverlay.asStateFlow()
@@ -118,6 +121,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _isWatermarkEnabled = MutableStateFlow(true)
     val isWatermarkEnabled: StateFlow<Boolean> = _isWatermarkEnabled.asStateFlow()
 
+    private val _logVideoEnabled = MutableStateFlow(false)
+    val logVideoEnabled: StateFlow<Boolean> = _logVideoEnabled.asStateFlow()
+
     private val _lastCapturedUri = MutableStateFlow<Uri?>(null)
     val lastCapturedUri: StateFlow<Uri?> = _lastCapturedUri.asStateFlow()
 
@@ -163,6 +169,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _isWatermarkEnabled.value = s.watermarkEnabled
                 _videoQuality.value = s.videoQuality
                 _gridType.value = s.gridType
+                _logVideoEnabled.value = s.logVideoEnabled
                 cameraEngine.setHdrEnabled(s.trueHdrEnabled)
                 syncCapturePipelineOptions()
             }
@@ -280,10 +287,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun syncCapturePipelineOptions() {
         val mode = _currentMode.value
         val raw = settings.value.imageFormat == ImageOutputFormat.JPEG_RAW
+        val burstCount = when (mode) {
+            CameraMode.HIGHRES_50MP, CameraMode.VIDEO -> 1
+            CameraMode.NIGHT -> 5
+            CameraMode.PRO -> if (_manualIso.value == null && _manualShutterSpeed.value == null) 4 else 1
+            else -> 4
+        }
         cameraEngine.setCapturePipelineOptions(
             depthEnabled = (mode == CameraMode.PORTRAIT),
             rawEnabled = raw,
-            burstCount = 1
+            burstCount = burstCount
         )
     }
 
@@ -480,9 +493,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val surface = cameraEngine.getPreviewSurface() ?: return
         val tempFile = File(getApplication<Application>().cacheDir, "VID_${System.currentTimeMillis()}.mp4")
         val currentSettings = settings.value
+        val quality = _videoQuality.value
+
+        // Guarantee preview SurfaceTexture buffer size matches the video aspect ratio
+        // before tearing down the preview session so TextureView never stretches on record start.
+        cameraEngine.ensurePreviewBufferSize(quality.width.toFloat() / quality.height.toFloat())
 
         // Cleanly tear down preview session before starting TEMPLATE_RECORD session
         cameraEngine.pauseSessionForVideo()
+
+        // On Android 17+ (API 37+), keep all sibling/physical lenses open in the background
+        // so multi-lens zoom transitions during video recording remain seamless.
+        if (android.os.Build.VERSION.SDK_INT >= 37) {
+            cameraEngine.openBackgroundLensesForVideo()
+        }
+
         if (currentSettings.shutterSoundEnabled) {
             soundPlayer.playVideoStart()
         }
@@ -490,13 +515,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             cameraDevice = device,
             previewSurface = surface,
             outputFile = tempFile,
-            quality = _videoQuality.value,
+            quality = quality,
             encoderOption = currentSettings.videoEncoder,
             stabilizationEnabled = currentSettings.videoStabilizationEnabled,
             cameraInfo = _currentCameraInfo.value,
             captureConfig = _captureConfig.value,
             audioEnabled = currentSettings.recordAudioEnabled,
             orientationHint = cameraEngine.getJpegOrientation(),
+            logVideoEnabled = _logVideoEnabled.value,
+            physicalCameraIds = if (android.os.Build.VERSION.SDK_INT >= 37) {
+                cameraEngine.getPhysicalCameraIds()
+            } else {
+                emptySet()
+            },
             onStarted = {
                 _isRecording.value = true
                 recordingTimerJob?.cancel()
@@ -509,6 +540,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             },
             onError = { msg ->
                 _isRecording.value = false
+                cameraEngine.closeBackgroundLenses()
                 _captureState.value = CaptureState.Error(msg)
                 cameraEngine.createCameraPreviewSession()
             }
@@ -518,6 +550,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun stopVideoRecording() {
         recordingTimerJob?.cancel()
         val recordedFile = videoRecorder.stopRecording()
+        cameraEngine.closeBackgroundLenses()
         _isRecording.value = false
         _recordingDurationMs.value = 0L
         soundPlayer.playVideoStop()
@@ -536,17 +569,55 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setZoom(zoom: Float) {
-        val info = _currentCameraInfo.value
-        val minZ = info?.minZoom ?: 1f
-        val maxZ = info?.maxZoom ?: 1f
-        val clamped = zoom.coerceIn(minZ, maxOf(minZ, maxZ))
+    private fun applyZoomRatio(clamped: Float) {
         _zoomLevel.value = clamped
         _captureConfig.value = _captureConfig.value.copy(zoomRatio = clamped)
         if (_isRecording.value) {
             videoRecorder.setZoom(clamped)
         } else {
             cameraEngine.setZoom(clamped)
+        }
+    }
+
+    fun setZoom(zoom: Float, animate: Boolean = false) {
+        val info = _currentCameraInfo.value
+        val minZ = info?.minZoom ?: 1f
+        val maxZ = info?.maxZoom ?: 1f
+        val target = zoom.coerceIn(minZ, maxOf(minZ, maxZ))
+
+        if (animate) {
+            val startZoom = _zoomLevel.value
+            if (kotlin.math.abs(target - startZoom) < 0.005f) {
+                applyZoomRatio(target)
+                return
+            }
+            zoomAnimJob?.cancel()
+            val durationMs = ZoomMath.transitionDurationMs(startZoom, target)
+            zoomAnimJob = viewModelScope.launch {
+                val startNs = System.nanoTime()
+                while (true) {
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000f
+                    val progress = (elapsedMs / durationMs).coerceIn(0f, 1f)
+                    val interpolated = ZoomMath.interpolateLogZoom(startZoom, target, progress)
+                        .coerceIn(minZ, maxOf(minZ, maxZ))
+                    applyZoomRatio(interpolated)
+                    if (progress >= 1f) break
+                    delay(16L)
+                }
+            }
+        } else {
+            zoomAnimJob?.cancel()
+            val nowNs = System.nanoTime()
+            val dtSec = if (lastZoomUpdateNs == 0L) 0.016f else ((nowNs - lastZoomUpdateNs) / 1_000_000_000f)
+            lastZoomUpdateNs = nowNs
+
+            val curr = _zoomLevel.value
+            val damped = if (kotlin.math.abs(target - curr) > 0.04f && dtSec < 0.08f) {
+                ZoomMath.dampLogZoom(curr, target, dtSec).coerceIn(minZ, maxOf(minZ, maxZ))
+            } else {
+                target
+            }
+            applyZoomRatio(damped)
         }
     }
 
@@ -645,10 +716,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _isWatermarkEnabled.value = !_isWatermarkEnabled.value
     }
 
+    fun toggleLogVideo() {
+        val next = !_logVideoEnabled.value
+        _logVideoEnabled.value = next
+        updateSettings { it.copy(logVideoEnabled = next) }
+    }
+
     override fun onCleared() {
         super.onCleared()
         timerJob?.cancel()
         recordingTimerJob?.cancel()
+        zoomAnimJob?.cancel()
         orientationListener.disable()
         videoRecorder.release()
         cameraEngine.closeCamera()

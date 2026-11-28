@@ -35,6 +35,7 @@ fun TopBar(
     gridType: GridType,
     isWatermarkEnabled: Boolean,
     isFocusPeakingEnabled: Boolean,
+    isLogVideoEnabled: Boolean = false,
     currentMode: CameraMode,
     onFlashToggle: () -> Unit,
     onHdrToggle: () -> Unit,
@@ -45,6 +46,7 @@ fun TopBar(
     onGridCycle: () -> Unit,
     onWatermarkToggle: () -> Unit,
     onFocusPeakingToggle: () -> Unit,
+    onLogVideoToggle: () -> Unit = {},
     onOpenSettings: () -> Unit,
     expanded: Boolean = false,
     onExpandedChange: ((Boolean) -> Unit)? = null,
@@ -97,8 +99,13 @@ fun TopBar(
                 onClick = onAiToggle
             )
 
-            // Aspect Ratio (Photo) or Video Quality (Video) Pill
+            // Aspect Ratio (Photo) or Video Quality + LOG (Video) Pills
             if (currentMode == CameraMode.VIDEO) {
+                TopPillButton(
+                    label = "LOG",
+                    active = isLogVideoEnabled,
+                    onClick = onLogVideoToggle
+                )
                 TopPillButton(
                     label = videoQuality.label,
                     active = true,

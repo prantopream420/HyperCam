@@ -105,6 +105,12 @@ class CameraEngine(private val context: Context) {
     private val _previewSize = MutableStateFlow(Size(1920, 1440))
     val previewSize: StateFlow<Size> = _previewSize.asStateFlow()
 
+    private val _sensorOrientation = MutableStateFlow(90)
+    val sensorOrientationFlow: StateFlow<Int> = _sensorOrientation.asStateFlow()
+
+    // Background lens devices kept open on Android 17+ during video recording
+    private val backgroundLensDevices = mutableMapOf<String, CameraDevice>()
+
     // Callbacks
     var onPreviewFrame: ((Image) -> Unit)? = null
     var onPhotoCaptured: ((ByteArray, Int, CaptureResult?) -> Unit)? = null
@@ -162,6 +168,94 @@ class CameraEngine(private val context: Context) {
 
     fun getSensorOrientation(): Int = sensorOrientation
 
+    fun getCameraCharacteristics(): CameraCharacteristics? = characteristics
+
+    fun getPhysicalCameraIds(): Set<String> {
+        val chars = characteristics ?: return emptySet()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            chars.physicalCameraIds
+        } else {
+            emptySet()
+        }
+    }
+
+    fun ensurePreviewBufferSize(targetRatio: Float): Size {
+        val chosen = choosePreviewSize(targetRatio)
+        previewSurfaceTexture?.setDefaultBufferSize(chosen.width, chosen.height)
+        return chosen
+    }
+
+    /**
+     * On Android 17+ (API 37+), open all concurrently-supported sibling lenses in the
+     * background when starting video recording so multi-lens zoom transitions do not
+     * cold-start secondary sensors.
+     */
+    @SuppressLint("MissingPermission")
+    fun openBackgroundLensesForVideo() {
+        if (Build.VERSION.SDK_INT < 37) return
+        val activeId = currentCameraId
+        if (activeId.isEmpty()) return
+        val currentFacing = getCurrentCameraInfo()?.lensFacing ?: return
+
+        try {
+            val concurrentSets = cameraManager.concurrentCameraIds
+            val candidateIds = concurrentSets
+                .filter { it.contains(activeId) }
+                .flatten()
+                .distinct()
+                .filter { id ->
+                    id != activeId &&
+                        !backgroundLensDevices.containsKey(id) &&
+                        availableCameras.firstOrNull { it.cameraId == id }?.lensFacing == currentFacing
+                }
+
+            for (lensId in candidateIds) {
+                try {
+                    cameraManager.openCamera(lensId, object : CameraDevice.StateCallback() {
+                        override fun onOpened(camera: CameraDevice) {
+                            synchronized(backgroundLensDevices) {
+                                backgroundLensDevices[lensId] = camera
+                            }
+                            Log.i(TAG, "Android 17+ background lens warmed: $lensId")
+                        }
+
+                        override fun onDisconnected(camera: CameraDevice) {
+                            synchronized(backgroundLensDevices) {
+                                backgroundLensDevices.remove(lensId)
+                            }
+                            camera.close()
+                        }
+
+                        override fun onError(camera: CameraDevice, error: Int) {
+                            synchronized(backgroundLensDevices) {
+                                backgroundLensDevices.remove(lensId)
+                            }
+                            camera.close()
+                            Log.w(TAG, "Background lens $lensId error=$error")
+                        }
+                    }, backgroundHandler)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not open background lens $lensId", e)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Concurrent camera query failed", e)
+        }
+    }
+
+    fun closeBackgroundLenses() {
+        synchronized(backgroundLensDevices) {
+            backgroundLensDevices.values.forEach { dev ->
+                try {
+                    dev.close()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error closing background lens", e)
+                }
+            }
+            backgroundLensDevices.clear()
+        }
+    }
+
     fun setDeviceOrientation(degrees: Int) {
         deviceOrientationDegrees = degrees
     }
@@ -186,11 +280,11 @@ class CameraEngine(private val context: Context) {
     fun setCapturePipelineOptions(
         depthEnabled: Boolean,
         rawEnabled: Boolean,
-        burstCount: Int = 3
+        burstCount: Int = 4
     ) {
         enableDepthStream = depthEnabled
         enableRawStream = rawEnabled
-        burstFrameCount = burstCount.coerceIn(1, 4)
+        burstFrameCount = burstCount.coerceIn(1, 5)
     }
 
     fun getMaxNativeOutputSize(format: Int = ImageFormat.JPEG): Size? =
@@ -281,6 +375,7 @@ class CameraEngine(private val context: Context) {
 
             characteristics = cameraManager.getCameraCharacteristics(currentCameraId)
             sensorOrientation = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            _sensorOrientation.value = sensorOrientation
 
             choosePreviewSize(previewAspectRatio)
             setupImageReader(targetSize)
@@ -339,17 +434,38 @@ class CameraEngine(private val context: Context) {
         rawImageReader?.close()
         rawImageReader = null
 
-        // Prefer JPEG at max native sensor resolution for reliable, freeze-free HAL ISP capture;
-        // use single-frame YUV_420_888 only when explicitly needed and <= 16MP.
-        stillCaptureFormat = ImageFormat.JPEG
-        val activeSizes = getSupportedOutputSizes(ImageFormat.JPEG)
-        val chosen = requestedSize?.takeIf { activeSizes.contains(it) }
-            ?: activeSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
-            ?: Size(4032, 3024)
+        val isHighResRequest = requestedSize != null &&
+            (requestedSize.width.toLong() * requestedSize.height.toLong() > 20_000_000L)
+        val useYuvBurst = burstFrameCount > 1 && !isHighResRequest && NativeProcessor.isLoaded
 
-        imageReader = ImageReader.newInstance(chosen.width, chosen.height, stillCaptureFormat, 3).apply {
+        stillCaptureFormat = if (useYuvBurst) ImageFormat.YUV_420_888 else ImageFormat.JPEG
+        val activeSizes = getSupportedOutputSizes(stillCaptureFormat)
+        val chosen = if (useYuvBurst) {
+            val maxPixels = 16_500_000L
+            val boundedYuv = activeSizes.filter { it.width.toLong() * it.height.toLong() <= maxPixels }
+                .ifEmpty { activeSizes }
+            val targetRatio = requestedSize?.let { it.width.toFloat() / it.height.toFloat() }
+                ?: targetPreviewAspectRatio
+            val ratioMatched = boundedYuv.filter {
+                abs(it.width.toFloat() / it.height.toFloat() - targetRatio) < 0.05f
+            }
+            (ratioMatched.ifEmpty { boundedYuv })
+                .maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?: Size(4032, 3024)
+        } else {
+            requestedSize?.takeIf { activeSizes.contains(it) }
+                ?: activeSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?: Size(4032, 3024)
+        }
+
+        val maxImages = if (useYuvBurst) (burstFrameCount + 2).coerceIn(4, 7) else 3
+        imageReader = ImageReader.newInstance(chosen.width, chosen.height, stillCaptureFormat, maxImages).apply {
             setOnImageAvailableListener({ reader ->
-                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                val image = (if (stillCaptureFormat == ImageFormat.YUV_420_888) {
+                    reader.acquireNextImage()
+                } else {
+                    reader.acquireLatestImage()
+                }) ?: return@setOnImageAvailableListener
                 try {
                     if (stillCaptureFormat == ImageFormat.YUV_420_888) {
                         val bmp = android.graphics.Bitmap.createBitmap(
@@ -514,6 +630,7 @@ class CameraEngine(private val context: Context) {
      * Close active session and camera device safely.
      */
     fun closeCamera() {
+        closeBackgroundLenses()
         try {
             cameraOpenCloseLock.acquire()
             captureSession?.close()
@@ -858,14 +975,28 @@ class CameraEngine(private val context: Context) {
                 !config.isManualExposure
             expectedBurstFrames = if (useBurst) burstFrameCount else 1
 
-            val requests = (0 until expectedBurstFrames).map {
+            val evRange = getCurrentCameraInfo()?.aeCompensationRange
+            val requests = (0 until expectedBurstFrames).map { frameIdx ->
+                val frameConfig = if (expectedBurstFrames >= 3 && config.hdrEnabled && !config.isManualExposure) {
+                    val evOffset = when (frameIdx) {
+                        2 -> -4
+                        3 -> 3
+                        else -> 0
+                    }
+                    val targetEv = (config.ev + evOffset).let { v ->
+                        if (evRange != null) v.coerceIn(evRange.lower, evRange.upper) else v
+                    }
+                    config.copy(ev = targetEv)
+                } else {
+                    config
+                }
                 device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                     addTarget(readerSurface)
-                    if (it == 0) {
+                    if (frameIdx == 0) {
                         depthImageReader?.surface?.let { ds -> addTarget(ds) }
                         rawImageReader?.surface?.let { rs -> addTarget(rs) }
                     }
-                    applyConfigToBuilder(this, config, isStillCapture = true)
+                    applyConfigToBuilder(this, frameConfig, isStillCapture = true)
                     if (stillCaptureFormat == ImageFormat.JPEG) {
                         set(CaptureRequest.JPEG_QUALITY, 99.toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, pendingJpegOrientation)

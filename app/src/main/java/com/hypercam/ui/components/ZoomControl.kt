@@ -31,7 +31,7 @@ fun ZoomControl(
     minZoom: Float = 1.0f,
     maxZoom: Float,
     isRecording: Boolean = false,
-    onZoomChanged: (Float) -> Unit,
+    onZoomChanged: (Float, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showFineSlider by remember { mutableStateOf(false) }
@@ -75,7 +75,7 @@ fun ZoomControl(
                     value = normalizedSlider,
                     onValueChange = { t ->
                         val newZoom = safeMin * ratio.pow(t)
-                        onZoomChanged(newZoom.coerceIn(safeMin, safeMax))
+                        onZoomChanged(newZoom.coerceIn(safeMin, safeMax), false)
                     },
                     valueRange = 0f..1f,
                     colors = SliderDefaults.colors(
@@ -120,7 +120,7 @@ fun ZoomControl(
                             if (isSelected) {
                                 showFineSlider = !showFineSlider
                             } else {
-                                onZoomChanged(preset.coerceIn(minZoom, maxZoom))
+                                onZoomChanged(preset.coerceIn(minZoom, maxZoom), true)
                             }
                         },
                     contentAlignment = Alignment.Center
