@@ -1,0 +1,77 @@
+package com.hypercam.ui.components
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import coil.compose.rememberAsyncImagePainter
+import com.hypercam.ui.theme.HyperCamSurfaceVariant
+import com.hypercam.ui.theme.TextSecondary
+
+/**
+ * Bottom-left circular/rounded thumbnail preview of the most recent photo/video.
+ */
+@Composable
+fun GalleryPreview(
+    lastMediaUri: Uri?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(HyperCamSurfaceVariant)
+            .border(1.5.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .clickable {
+                val intent = if (lastMediaUri != null) {
+                    val mime = context.contentResolver.getType(lastMediaUri)
+                        ?: if (lastMediaUri.toString().contains("video")) "video/*" else "image/*"
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(lastMediaUri, mime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                } else {
+                    Intent(Intent.ACTION_VIEW).apply {
+                        type = "image/*"
+                    }
+                }
+                runCatching { context.startActivity(intent) }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (lastMediaUri != null) {
+            Image(
+                painter = rememberAsyncImagePainter(lastMediaUri),
+                contentDescription = "Last captured photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.PhotoLibrary,
+                contentDescription = "Gallery",
+                tint = TextSecondary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}

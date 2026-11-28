@@ -1,0 +1,37 @@
+# HyperOS Natural Look - Leica-Inspired LUT
+# Subtle warm tone with controlled contrast
+TITLE "Leica Natural"
+LUT_3D_SIZE 17
+DOMAIN_MIN 0.0 0.0 0.0
+DOMAIN_MAX 1.0 1.0 1.0
+
+# This is a placeholder cube file.
+# In production, replace with a properly calibrated 17x17x17 3D LUT.
+# The native processor generates Leica-inspired looks programmatically
+# when no .cube file is loaded, using the following characteristics:
+#
+# Natural: Slight warm shift, gentle S-curve contrast, muted greens
+# Vivid: Enhanced saturation, strong contrast, boosted blues
+# Classic: Film-like grain, reduced highlights, warm shadows
+# Monochrom: Leica M Monochrom emulation, channel-mixed B&W
+# Chrome: Cross-process look, shifted hues, high contrast
+# Warm Tone: Golden hour warmth, lifted shadows, soft highlights
+
+# Identity LUT (pass-through) - first few entries as example:
+0.000000 0.000000 0.000000
+0.062500 0.000000 0.000000
+0.125000 0.000000 0.000000
+0.187500 0.000000 0.000000
+0.250000 0.000000 0.000000
+0.312500 0.000000 0.000000
+0.375000 0.000000 0.000000
+0.437500 0.000000 0.000000
+0.500000 0.000000 0.000000
+0.562500 0.000000 0.000000
+0.625000 0.000000 0.000000
+0.687500 0.000000 0.000000
+0.750000 0.000000 0.000000
+0.812500 0.000000 0.000000
+0.875000 0.000000 0.000000
+0.937500 0.000000 0.000000
+1.000000 0.000000 0.000000

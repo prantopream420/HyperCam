@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    HyperCam FileProvider Paths
+    Defines external directories used by FileProvider to share captured
+    media files securely via content:// URIs.
+
+    Authority should be declared in AndroidManifest.xml as:
+        android:authorities="${applicationId}.fileprovider"
+-->
+<paths>
+
+    <!--
+        DCIM/HyperCam – Primary photo output directory.
+        Maps to Environment.getExternalStoragePublicDirectory(DIRECTORY_DCIM)/HyperCam
+    -->
+    <external-path
+        name="hypercam_dcim"
+        path="DCIM/HyperCam/" />
+
+    <!--
+        Pictures/HyperCam – Secondary photo output (screenshots, edited, etc.).
+        Maps to Environment.getExternalStoragePublicDirectory(DIRECTORY_PICTURES)/HyperCam
+    -->
+    <external-path
+        name="hypercam_pictures"
+        path="Pictures/HyperCam/" />
+
+    <!--
+        Movies/HyperCam – Video recording output directory.
+        Maps to Environment.getExternalStoragePublicDirectory(DIRECTORY_MOVIES)/HyperCam
+    -->
+    <external-path
+        name="hypercam_movies"
+        path="Movies/HyperCam/" />
+
+    <!--
+        App-internal cache – Temp files (e.g. in-progress captures)
+        before they are moved to their final public directory.
+    -->
+    <cache-path
+        name="hypercam_cache"
+        path="HyperCam/" />
+
+    <!--
+        App-internal files – Private files such as RAW DNG frames
+        awaiting processing.
+    -->
+    <files-path
+        name="hypercam_internal"
+        path="HyperCam/" />
+
+</paths>

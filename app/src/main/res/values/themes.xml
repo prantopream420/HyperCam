@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    HyperCam Themes
+    Material 3 based dark themes tailored for a professional camera UI.
+-->
+<resources>
+
+    <!-- ════════════════════════════════════════════
+         Base Theme – Dark HyperOS Camera UI
+         Extends Material 3 DayNight.NoActionBar so the
+         app can run edge-to-edge without a default ActionBar.
+         ════════════════════════════════════════════ -->
+    <style name="Theme.HyperCam" parent="Theme.Material3.DayNight.NoActionBar">
+
+        <!-- Primary brand color (Leica Red) -->
+        <item name="colorPrimary">@color/md_theme_primary</item>
+        <item name="colorOnPrimary">@color/md_theme_onPrimary</item>
+        <item name="colorPrimaryContainer">@color/md_theme_primaryContainer</item>
+        <item name="colorOnPrimaryContainer">@color/md_theme_onPrimaryContainer</item>
+
+        <!-- Secondary color (Warm Amber) -->
+        <item name="colorSecondary">@color/md_theme_secondary</item>
+        <item name="colorOnSecondary">@color/md_theme_onSecondary</item>
+        <item name="colorSecondaryContainer">@color/md_theme_secondaryContainer</item>
+        <item name="colorOnSecondaryContainer">@color/md_theme_onSecondaryContainer</item>
+
+        <!-- Background & Surface -->
+        <item name="android:colorBackground">@color/md_theme_background</item>
+        <item name="colorOnBackground">@color/md_theme_onBackground</item>
+        <item name="colorSurface">@color/md_theme_surface</item>
+        <item name="colorOnSurface">@color/md_theme_onSurface</item>
+        <item name="colorSurfaceVariant">@color/md_theme_surfaceVariant</item>
+        <item name="colorOnSurfaceVariant">@color/md_theme_onSurfaceVariant</item>
+
+        <!-- Error -->
+        <item name="colorError">@color/md_theme_error</item>
+        <item name="colorOnError">@color/md_theme_onError</item>
+
+        <!-- Outline -->
+        <item name="colorOutline">@color/md_theme_outline</item>
+
+        <!-- System bars (dark by default; Fullscreen variant overrides) -->
+        <item name="android:statusBarColor">@color/hypercam_black</item>
+        <item name="android:navigationBarColor">@color/hypercam_black</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+
+        <!-- Window background -->
+        <item name="android:windowBackground">@color/hypercam_black</item>
+
+        <!-- Ripple / touch feedback uses the brand red -->
+        <item name="colorControlHighlight">@color/leica_red</item>
+
+    </style>
+
+    <!-- ════════════════════════════════════════════
+         Fullscreen Theme – Viewfinder / Capture Activity
+         Hides status bar and navigation bar for an
+         immersive camera experience.
+         ════════════════════════════════════════════ -->
+    <style name="Theme.HyperCam.Fullscreen" parent="Theme.HyperCam">
+
+        <!-- Remove the title bar completely -->
+        <item name="windowNoTitle">true</item>
+        <item name="android:windowNoTitle">true</item>
+
+        <!-- Fullscreen flag -->
+        <item name="android:windowFullscreen">true</item>
+
+        <!-- Translucent system bars so the viewfinder extends behind them -->
+        <item name="android:windowTranslucentNavigation">true</item>
+        <item name="android:windowTranslucentStatus">true</item>
+
+        <!-- Transparent system bar colors -->
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+
+        <!-- Keep content behind system bars -->
+        <item name="android:fitsSystemWindows">false</item>
+
+    </style>
+
+    <!-- ════════════════════════════════════════════
+         Splash / Launch Theme
+         Uses the brand black background to avoid
+         white flash on cold start.
+         ════════════════════════════════════════════ -->
+    <style name="Theme.HyperCam.Splash" parent="Theme.HyperCam.Fullscreen">
+        <item name="android:windowBackground">@color/hypercam_black</item>
+    </style>
+
+    <!-- ════════════════════════════════════════════
+         Bottom Sheet Dialog Theme
+         Styled to match the dark camera UI when
+         showing settings or mode picker sheets.
+         ════════════════════════════════════════════ -->
+    <style name="Theme.HyperCam.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.HyperCam.BottomSheet</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+
+    <style name="Widget.HyperCam.BottomSheet" parent="Widget.Material3.BottomSheet">
+        <item name="backgroundTint">@color/hypercam_surface</item>
+        <item name="shapeAppearance">@style/ShapeAppearance.HyperCam.LargeTopCorners</item>
+    </style>
+
+    <style name="ShapeAppearance.HyperCam.LargeTopCorners" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopLeft">16dp</item>
+        <item name="cornerSizeTopRight">16dp</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
+    </style>
+
+</resources>

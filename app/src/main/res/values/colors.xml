@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    HyperCam Color Palette
+    A HyperOS / Leica-inspired dark color system for a professional camera UI.
+-->
+<resources>
+
+    <!-- ════════════════════════════════════════════
+         Core Dark Surface Colors
+         ════════════════════════════════════════════ -->
+    <color name="hypercam_black">#FF000000</color>
+    <color name="hypercam_dark">#FF121212</color>
+    <color name="hypercam_surface">#FF1A1A1A</color>
+    <color name="hypercam_surface_variant">#FF252525</color>
+
+    <!-- ════════════════════════════════════════════
+         Leica Brand Accent Colors
+         ════════════════════════════════════════════ -->
+    <color name="leica_red">#FFE60012</color>           <!-- Primary accent / brand red -->
+    <color name="leica_red_dark">#FFB3000E</color>      <!-- Pressed / darker variant -->
+    <color name="leica_amber">#FFFFA726</color>         <!-- Secondary warm accent -->
+    <color name="leica_amber_light">#FFFFD54F</color>   <!-- Highlight / emphasis amber -->
+
+    <!-- ════════════════════════════════════════════
+         Text Colors
+         ════════════════════════════════════════════ -->
+    <color name="hypercam_white">#FFFFFFFF</color>
+    <color name="hypercam_text_primary">#FFF5F5F5</color>
+    <color name="hypercam_text_secondary">#FF9E9E9E</color>
+    <color name="hypercam_text_disabled">#FF616161</color>
+
+    <!-- ════════════════════════════════════════════
+         Shutter Button Colors
+         ════════════════════════════════════════════ -->
+    <color name="shutter_white">#FFFFFFFF</color>
+    <color name="shutter_record_red">#FFFF1744</color>
+    <color name="shutter_ring">#FFE60012</color>
+
+    <!-- ════════════════════════════════════════════
+         Mode Selector Colors
+         ════════════════════════════════════════════ -->
+    <color name="mode_selected">#FFFFFFFF</color>
+    <color name="mode_unselected">#FF757575</color>
+    <color name="mode_indicator">#FFE60012</color>
+
+    <!-- ════════════════════════════════════════════
+         Pro Mode Control Colors
+         ════════════════════════════════════════════ -->
+    <color name="pro_control_active">#FFFFA726</color>
+    <color name="pro_control_inactive">#FF616161</color>
+
+    <!-- ════════════════════════════════════════════
+         Focus Peaking Overlay
+         ════════════════════════════════════════════ -->
+    <color name="focus_peaking_color">#FF00FF00</color>
+
+    <!-- ════════════════════════════════════════════
+         Overlay / Scrim Colors (with alpha)
+         ════════════════════════════════════════════ -->
+    <color name="overlay_dark">#80000000</color>         <!-- 50% black -->
+    <color name="overlay_light">#33FFFFFF</color>        <!-- 20% white -->
+
+    <!-- ════════════════════════════════════════════
+         Viewfinder Helpers
+         ════════════════════════════════════════════ -->
+    <color name="grid_line_color">#4DFFFFFF</color>      <!-- 30% white -->
+    <color name="watermark_text">#CCFFFFFF</color>       <!-- 80% white -->
+
+    <!-- ════════════════════════════════════════════
+         Material 3 Theme Slot Mappings
+         These are referenced in themes.xml.
+         ════════════════════════════════════════════ -->
+    <color name="md_theme_primary">#FFE60012</color>
+    <color name="md_theme_onPrimary">#FFFFFFFF</color>
+    <color name="md_theme_primaryContainer">#FFB3000E</color>
+    <color name="md_theme_onPrimaryContainer">#FFFFD54F</color>
+
+    <color name="md_theme_secondary">#FFFFA726</color>
+    <color name="md_theme_onSecondary">#FF000000</color>
+    <color name="md_theme_secondaryContainer">#FF252525</color>
+    <color name="md_theme_onSecondaryContainer">#FFFFD54F</color>
+
+    <color name="md_theme_background">#FF000000</color>
+    <color name="md_theme_onBackground">#FFF5F5F5</color>
+    <color name="md_theme_surface">#FF1A1A1A</color>
+    <color name="md_theme_onSurface">#FFF5F5F5</color>
+    <color name="md_theme_surfaceVariant">#FF252525</color>
+    <color name="md_theme_onSurfaceVariant">#FF9E9E9E</color>
+
+    <color name="md_theme_error">#FFCF6679</color>
+    <color name="md_theme_onError">#FF000000</color>
+
+    <color name="md_theme_outline">#FF616161</color>
+
+</resources>

@@ -1,0 +1,405 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    HyperCam String Resources
+    Complete UI text catalogue for the HyperOS-style camera application.
+-->
+<resources>
+
+    <!-- ════════════════════════════════════════════
+         App Identity
+         ════════════════════════════════════════════ -->
+    <string name="app_name">HyperCam</string>
+    <string name="app_description">Professional camera powered by Leica optics</string>
+
+    <!-- ════════════════════════════════════════════
+         Camera Modes
+         ════════════════════════════════════════════ -->
+    <string name="mode_photo">Photo</string>
+    <string name="mode_video">Video</string>
+    <string name="mode_portrait">Portrait</string>
+    <string name="mode_night">Night</string>
+    <string name="mode_pro">Pro</string>
+    <string name="mode_50mp">50MP</string>
+    <string name="mode_pano">Pano</string>
+
+    <!-- ════════════════════════════════════════════
+         Pro Mode Control Labels
+         ════════════════════════════════════════════ -->
+    <string name="pro_iso">ISO</string>
+    <string name="pro_iso_label">ISO Sensitivity</string>
+    <string name="pro_iso_auto">Auto</string>
+
+    <string name="pro_shutter_speed">S</string>
+    <string name="pro_shutter_speed_label">Shutter Speed</string>
+    <string name="pro_shutter_speed_auto">Auto</string>
+
+    <string name="pro_ev">EV</string>
+    <string name="pro_ev_label">Exposure Compensation</string>
+    <string name="pro_ev_format">%+.1f</string>
+
+    <string name="pro_wb">WB</string>
+    <string name="pro_wb_label">White Balance</string>
+
+    <string name="pro_focus">AF</string>
+    <string name="pro_focus_label">Focus Distance</string>
+    <string name="pro_focus_auto">Auto</string>
+    <string name="pro_focus_manual">Manual</string>
+
+    <!-- ════════════════════════════════════════════
+         ISO Values
+         ════════════════════════════════════════════ -->
+    <string-array name="iso_values">
+        <item>Auto</item>
+        <item>50</item>
+        <item>100</item>
+        <item>200</item>
+        <item>400</item>
+        <item>800</item>
+        <item>1600</item>
+        <item>3200</item>
+        <item>6400</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Shutter Speed Values
+         ════════════════════════════════════════════ -->
+    <string-array name="shutter_speed_values">
+        <item>Auto</item>
+        <item>1/8000</item>
+        <item>1/4000</item>
+        <item>1/2000</item>
+        <item>1/1000</item>
+        <item>1/500</item>
+        <item>1/250</item>
+        <item>1/125</item>
+        <item>1/60</item>
+        <item>1/30</item>
+        <item>1/15</item>
+        <item>1/8</item>
+        <item>1/4</item>
+        <item>1/2</item>
+        <item>1\"</item>
+        <item>2\"</item>
+        <item>4\"</item>
+        <item>8\"</item>
+        <item>16\"</item>
+        <item>32\"</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Flash Modes
+         ════════════════════════════════════════════ -->
+    <string name="flash_off">Off</string>
+    <string name="flash_on">On</string>
+    <string name="flash_auto">Auto</string>
+    <string name="flash_torch">Torch</string>
+
+    <string-array name="flash_modes">
+        <item>Off</item>
+        <item>On</item>
+        <item>Auto</item>
+        <item>Torch</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         White Balance Presets
+         ════════════════════════════════════════════ -->
+    <string name="wb_auto">Auto</string>
+    <string name="wb_daylight">Daylight</string>
+    <string name="wb_cloudy">Cloudy</string>
+    <string name="wb_tungsten">Tungsten</string>
+    <string name="wb_fluorescent">Fluorescent</string>
+    <string name="wb_shade">Shade</string>
+
+    <string-array name="wb_presets">
+        <item>Auto</item>
+        <item>Daylight</item>
+        <item>Cloudy</item>
+        <item>Tungsten</item>
+        <item>Fluorescent</item>
+        <item>Shade</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Grid Types
+         ════════════════════════════════════════════ -->
+    <string name="grid_off">Off</string>
+    <string name="grid_3x3">3 × 3</string>
+    <string name="grid_4x4">4 × 4</string>
+    <string name="grid_golden_ratio">Golden Ratio</string>
+    <string name="grid_crosshair">Crosshair</string>
+
+    <string-array name="grid_types">
+        <item>Off</item>
+        <item>3 × 3</item>
+        <item>4 × 4</item>
+        <item>Golden Ratio</item>
+        <item>Crosshair</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Aspect Ratios
+         ════════════════════════════════════════════ -->
+    <string name="ratio_4_3">4:3</string>
+    <string name="ratio_16_9">16:9</string>
+    <string name="ratio_1_1">1:1</string>
+    <string name="ratio_full">Full</string>
+
+    <string-array name="aspect_ratios">
+        <item>4:3</item>
+        <item>16:9</item>
+        <item>1:1</item>
+        <item>Full</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Video Quality
+         ════════════════════════════════════════════ -->
+    <string name="video_quality_8k">8K</string>
+    <string name="video_quality_4k">4K</string>
+    <string name="video_quality_1080p">1080p</string>
+    <string name="video_quality_720p">720p</string>
+    <string name="video_quality_480p">480p</string>
+
+    <string-array name="video_qualities">
+        <item>8K</item>
+        <item>4K</item>
+        <item>1080p</item>
+        <item>720p</item>
+        <item>480p</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Video Frame Rates
+         ════════════════════════════════════════════ -->
+    <string name="fps_24">24 fps</string>
+    <string name="fps_30">30 fps</string>
+    <string name="fps_60">60 fps</string>
+    <string name="fps_120">120 fps</string>
+    <string name="fps_240">240 fps</string>
+
+    <string-array name="video_frame_rates">
+        <item>24 fps</item>
+        <item>30 fps</item>
+        <item>60 fps</item>
+        <item>120 fps</item>
+        <item>240 fps</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Timer Labels
+         ════════════════════════════════════════════ -->
+    <string name="timer_off">Off</string>
+    <string name="timer_3s">3s</string>
+    <string name="timer_5s">5s</string>
+    <string name="timer_10s">10s</string>
+    <string name="timer_countdown_format">%d</string>
+
+    <string-array name="timer_options">
+        <item>Off</item>
+        <item>3s</item>
+        <item>5s</item>
+        <item>10s</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Watermark
+         ════════════════════════════════════════════ -->
+    <string name="watermark_default">Shot on HyperCam</string>
+    <string name="watermark_leica">Shot on HyperCam | LEICA</string>
+    <string name="watermark_datetime_format">yyyy-MM-dd HH:mm</string>
+    <string name="watermark_toggle_label">Watermark</string>
+    <string name="watermark_style_label">Watermark Style</string>
+
+    <string-array name="watermark_styles">
+        <item>None</item>
+        <item>Date &amp; Time</item>
+        <item>Device Name</item>
+        <item>Leica Classic</item>
+        <item>Custom</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Top Bar / Quick Actions
+         ════════════════════════════════════════════ -->
+    <string name="label_gallery">Gallery</string>
+    <string name="label_settings">Settings</string>
+    <string name="label_hdr">HDR</string>
+    <string name="label_hdr_on">HDR ON</string>
+    <string name="label_hdr_off">HDR OFF</string>
+    <string name="label_hdr_auto">HDR Auto</string>
+    <string name="label_ai">AI</string>
+    <string name="label_ai_on">AI ON</string>
+    <string name="label_ai_off">AI OFF</string>
+    <string name="label_filters">Filters</string>
+    <string name="label_timer">Timer</string>
+    <string name="label_grid">Grid</string>
+    <string name="label_flash">Flash</string>
+    <string name="label_lens_switch">Lens</string>
+    <string name="label_lens_ultrawide">0.6×</string>
+    <string name="label_lens_wide">1×</string>
+    <string name="label_lens_tele_2x">2×</string>
+    <string name="label_lens_tele_5x">5×</string>
+    <string name="label_lens_tele_10x">10×</string>
+    <string name="label_macro">Macro</string>
+    <string name="label_ratio">Ratio</string>
+    <string name="label_resolution">Resolution</string>
+    <string name="label_beauty">Beauty</string>
+    <string name="label_bokeh">Bokeh</string>
+
+    <!-- ════════════════════════════════════════════
+         Filter Names
+         ════════════════════════════════════════════ -->
+    <string name="filter_none">None</string>
+    <string name="filter_leica_vivid">Leica Vivid</string>
+    <string name="filter_leica_natural">Leica Natural</string>
+    <string name="filter_leica_bw">Leica B&amp;W</string>
+    <string name="filter_leica_bw_high_contrast">Leica B&amp;W HC</string>
+    <string name="filter_leica_sepia">Leica Sepia</string>
+    <string name="filter_leica_cyanotype">Leica Cyanotype</string>
+
+    <string-array name="filter_names">
+        <item>None</item>
+        <item>Leica Vivid</item>
+        <item>Leica Natural</item>
+        <item>Leica B&amp;W</item>
+        <item>Leica B&amp;W HC</item>
+        <item>Leica Sepia</item>
+        <item>Leica Cyanotype</item>
+    </string-array>
+
+    <!-- ════════════════════════════════════════════
+         Settings Screen
+         ════════════════════════════════════════════ -->
+    <string name="settings_category_general">General</string>
+    <string name="settings_category_photo">Photo</string>
+    <string name="settings_category_video">Video</string>
+    <string name="settings_category_advanced">Advanced</string>
+    <string name="settings_category_about">About</string>
+
+    <string name="settings_save_location">Save Location</string>
+    <string name="settings_save_location_summary">Choose where photos and videos are saved</string>
+    <string name="settings_shutter_sound">Shutter Sound</string>
+    <string name="settings_shutter_sound_summary">Play a sound when capturing a photo</string>
+    <string name="settings_location_tags">Location Tags</string>
+    <string name="settings_location_tags_summary">Save GPS coordinates in photo metadata</string>
+    <string name="settings_mirror_selfie">Mirror Selfie</string>
+    <string name="settings_mirror_selfie_summary">Save selfies as they appear in the preview</string>
+    <string name="settings_volume_key_action">Volume Key Action</string>
+    <string name="settings_volume_key_shutter">Shutter</string>
+    <string name="settings_volume_key_zoom">Zoom</string>
+    <string name="settings_volume_key_volume">Volume</string>
+    <string name="settings_photo_format">Photo Format</string>
+    <string name="settings_photo_format_jpeg">JPEG</string>
+    <string name="settings_photo_format_heif">HEIF</string>
+    <string name="settings_photo_format_raw">RAW (DNG)</string>
+    <string name="settings_video_stabilization">Video Stabilization</string>
+    <string name="settings_video_stabilization_summary">Reduce camera shake during recording</string>
+    <string name="settings_video_codec">Video Codec</string>
+    <string name="settings_video_codec_h264">H.264</string>
+    <string name="settings_video_codec_h265">H.265 (HEVC)</string>
+    <string name="settings_video_bitrate">Video Bitrate</string>
+    <string name="settings_video_audio_source">Audio Source</string>
+    <string name="settings_level_indicator">Level Indicator</string>
+    <string name="settings_level_indicator_summary">Show a horizon level in the viewfinder</string>
+    <string name="settings_focus_peaking">Focus Peaking</string>
+    <string name="settings_focus_peaking_summary">Highlight in-focus areas in Pro mode</string>
+    <string name="settings_histogram">Histogram</string>
+    <string name="settings_histogram_summary">Display a live histogram overlay</string>
+    <string name="settings_anti_banding">Anti-Banding</string>
+    <string name="settings_anti_banding_auto">Auto</string>
+    <string name="settings_anti_banding_50hz">50 Hz</string>
+    <string name="settings_anti_banding_60hz">60 Hz</string>
+    <string name="settings_anti_banding_off">Off</string>
+    <string name="settings_reset">Reset to Default</string>
+    <string name="settings_reset_summary">Restore all settings to factory defaults</string>
+    <string name="settings_version">Version</string>
+    <string name="settings_privacy_policy">Privacy Policy</string>
+    <string name="settings_open_source_licenses">Open Source Licenses</string>
+
+    <!-- ════════════════════════════════════════════
+         Permissions
+         ════════════════════════════════════════════ -->
+    <string name="permission_camera_title">Camera Permission Required</string>
+    <string name="permission_camera_message">HyperCam needs access to your camera to take photos and record videos.</string>
+    <string name="permission_camera_rationale">Camera access is essential for HyperCam to function. Please grant the permission in Settings.</string>
+
+    <string name="permission_microphone_title">Microphone Permission Required</string>
+    <string name="permission_microphone_message">HyperCam needs microphone access to record audio with your videos.</string>
+
+    <string name="permission_storage_title">Storage Permission Required</string>
+    <string name="permission_storage_message">HyperCam needs storage access to save your photos and videos.</string>
+
+    <string name="permission_location_title">Location Permission</string>
+    <string name="permission_location_message">Allow HyperCam to tag your photos with location data?</string>
+
+    <string name="permission_denied_generic">Permission denied. Some features may not work correctly.</string>
+    <string name="permission_go_to_settings">Go to Settings</string>
+    <string name="permission_grant">Grant</string>
+    <string name="permission_deny">Deny</string>
+
+    <!-- ════════════════════════════════════════════
+         Error Messages
+         ════════════════════════════════════════════ -->
+    <string name="error_camera_open_failed">Failed to open camera. Please restart the app.</string>
+    <string name="error_camera_disconnected">Camera disconnected unexpectedly.</string>
+    <string name="error_camera_in_use">Camera is being used by another application.</string>
+    <string name="error_camera_max_in_use">Maximum number of cameras are already in use.</string>
+    <string name="error_camera_disabled">Camera has been disabled by device policy.</string>
+    <string name="error_camera_device">A camera device error occurred. Please try again.</string>
+    <string name="error_camera_service">Camera service encountered a fatal error. Please restart your device.</string>
+
+    <string name="error_capture_failed">Failed to capture photo. Please try again.</string>
+    <string name="error_recording_failed">Failed to start recording. Please try again.</string>
+    <string name="error_recording_stopped">Recording stopped unexpectedly.</string>
+
+    <string name="error_save_failed">Failed to save file. Please check your storage.</string>
+    <string name="error_storage_full">Storage is full. Please free up space to continue.</string>
+    <string name="error_storage_not_available">External storage is not available.</string>
+
+    <string name="error_permission_denied">Required permissions were not granted.</string>
+    <string name="error_no_camera_found">No camera found on this device.</string>
+    <string name="error_feature_not_supported">This feature is not supported on your device.</string>
+
+    <string name="error_pano_too_fast">Move the device more slowly.</string>
+    <string name="error_pano_direction_changed">Keep moving in the same direction.</string>
+
+    <!-- ════════════════════════════════════════════
+         Recording / Capture Feedback
+         ════════════════════════════════════════════ -->
+    <string name="recording_started">Recording…</string>
+    <string name="recording_paused">Recording paused</string>
+    <string name="recording_time_format" formatted="false">%02d:%02d</string>
+    <string name="recording_time_format_hours" formatted="false">%02d:%02d:%02d</string>
+    <string name="photo_saved">Photo saved</string>
+    <string name="video_saved">Video saved</string>
+    <string name="burst_count_format">%d photos</string>
+    <string name="processing">Processing…</string>
+    <string name="hdr_processing">Processing HDR…</string>
+    <string name="night_processing">Processing Night mode…</string>
+
+    <!-- ════════════════════════════════════════════
+         Dialogs
+         ════════════════════════════════════════════ -->
+    <string name="dialog_reset_title">Reset Settings?</string>
+    <string name="dialog_reset_message">All camera settings will be restored to their defaults. This action cannot be undone.</string>
+    <string name="dialog_ok">OK</string>
+    <string name="dialog_cancel">Cancel</string>
+    <string name="dialog_reset">Reset</string>
+
+    <!-- ════════════════════════════════════════════
+         Content Descriptions (Accessibility)
+         ════════════════════════════════════════════ -->
+    <string name="cd_shutter_button">Capture</string>
+    <string name="cd_switch_camera">Switch between front and rear camera</string>
+    <string name="cd_gallery_thumbnail">Open gallery</string>
+    <string name="cd_flash_toggle">Toggle flash mode</string>
+    <string name="cd_hdr_toggle">Toggle HDR</string>
+    <string name="cd_ai_toggle">Toggle AI enhancements</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_timer">Set self-timer</string>
+    <string name="cd_zoom_slider">Adjust zoom level</string>
+    <string name="cd_exposure_slider">Adjust exposure</string>
+    <string name="cd_close">Close</string>
+
+</resources>

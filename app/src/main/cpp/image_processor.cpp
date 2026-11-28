@@ -1,0 +1,453 @@
+#include "image_processor.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace hypercam {
+
+// ───────────────────────── helpers ─────────────────────────
+
+static inline float clampf(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline uint8_t to_u8(float v) {
+    return static_cast<uint8_t>(clampf(v, 0.0f, 255.0f) + 0.5f);
+}
+
+static inline float from_u8(uint8_t v) {
+    return static_cast<float>(v);
+}
+
+// ──────────────────── 1. applyLut3D ────────────────────────
+
+void applyLut3D(ImageBuffer& img, const LutTable& lut) {
+    if (!img.data || !lut.data || lut.size < 2) return;
+
+    const int   N    = lut.size;
+    const float maxI = static_cast<float>(N - 1);
+
+    for (int y = 0; y < img.height; ++y) {
+        uint8_t* row = img.data + y * img.stride;
+        for (int x = 0; x < img.width; ++x) {
+            uint8_t* px = row + x * 4; // RGBA
+
+            // Normalise to [0, N-1]
+            float rF = from_u8(px[0]) / 255.0f * maxI;
+            float gF = from_u8(px[1]) / 255.0f * maxI;
+            float bF = from_u8(px[2]) / 255.0f * maxI;
+
+            int r0 = std::min(static_cast<int>(rF), N - 2);
+            int g0 = std::min(static_cast<int>(gF), N - 2);
+            int b0 = std::min(static_cast<int>(bF), N - 2);
+            int r1 = r0 + 1;
+            int g1 = g0 + 1;
+            int b1 = b0 + 1;
+
+            float dr = rF - r0;
+            float dg = gF - g0;
+            float db = bF - b0;
+
+            // Trilinear interpolation over the 8 cube corners.
+            auto idx = [&](int ri, int gi, int bi) -> const float* {
+                return lut.data + ((ri * N + gi) * N + bi) * 3;
+            };
+
+            const float* c000 = idx(r0, g0, b0);
+            const float* c001 = idx(r0, g0, b1);
+            const float* c010 = idx(r0, g1, b0);
+            const float* c011 = idx(r0, g1, b1);
+            const float* c100 = idx(r1, g0, b0);
+            const float* c101 = idx(r1, g0, b1);
+            const float* c110 = idx(r1, g1, b0);
+            const float* c111 = idx(r1, g1, b1);
+
+            for (int ch = 0; ch < 3; ++ch) {
+                float c00 = c000[ch] * (1.0f - db) + c001[ch] * db;
+                float c01 = c010[ch] * (1.0f - db) + c011[ch] * db;
+                float c10 = c100[ch] * (1.0f - db) + c101[ch] * db;
+                float c11 = c110[ch] * (1.0f - db) + c111[ch] * db;
+
+                float c0 = c00 * (1.0f - dg) + c01 * dg;
+                float c1 = c10 * (1.0f - dg) + c11 * dg;
+
+                float val = c0 * (1.0f - dr) + c1 * dr;
+                px[ch] = to_u8(val * 255.0f);
+            }
+            // alpha untouched
+        }
+    }
+}
+
+// ──────────────────── 2. applyToneMapping ──────────────────
+
+void applyToneMapping(ImageBuffer& img, const ProcessingParams& params) {
+    if (!img.data) return;
+
+    // Pre-compute contrast LUT (gamma-aware) and brightness offset.
+    const float brightness = params.brightness * 255.0f;    // [-255, 255]
+    const float contrast   = params.contrast;               // 1 = neutral
+    const float saturation = params.saturation;             // 1 = neutral
+    const float tempShift  = params.temperature * 30.0f;    // channel offset
+    const float tintShift  = params.tint       * 20.0f;
+
+    // Build a per-channel LUT for brightness + contrast (fast path).
+    uint8_t contrastLut[256];
+    for (int i = 0; i < 256; ++i) {
+        float v = from_u8(static_cast<uint8_t>(i));
+        v += brightness;
+        v = ((v - 128.0f) * contrast) + 128.0f;
+        contrastLut[i] = to_u8(v);
+    }
+
+    for (int y = 0; y < img.height; ++y) {
+        uint8_t* row = img.data + y * img.stride;
+        for (int x = 0; x < img.width; ++x) {
+            uint8_t* px = row + x * 4;
+
+            // --- brightness + contrast via LUT ---
+            float r = from_u8(contrastLut[px[0]]);
+            float g = from_u8(contrastLut[px[1]]);
+            float b = from_u8(contrastLut[px[2]]);
+
+            // --- white-balance: temperature (R-B axis) + tint (G axis) ---
+            r += tempShift;
+            b -= tempShift;
+            g += tintShift;
+
+            // --- saturation (fast luminance-based) ---
+            float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            r = lum + saturation * (r - lum);
+            g = lum + saturation * (g - lum);
+            b = lum + saturation * (b - lum);
+
+            px[0] = to_u8(r);
+            px[1] = to_u8(g);
+            px[2] = to_u8(b);
+        }
+    }
+}
+
+// ──────────────────── 3. applyNoiseReduction ───────────────
+// Bilateral filter: spatial Gaussian + range (intensity) Gaussian.
+
+void applyNoiseReduction(ImageBuffer& img, float strength) {
+    if (!img.data || strength <= 0.0f) return;
+
+    const int radius = 3; // 7x7 kernel
+    const float sigmaS = 2.0f;                           // spatial sigma
+    const float sigmaR = 10.0f + strength * 60.0f;       // range sigma
+    const float invSigmaS2 = -0.5f / (sigmaS * sigmaS);
+    const float invSigmaR2 = -0.5f / (sigmaR * sigmaR);
+
+    // Pre-compute spatial weights.
+    float spatialW[2 * radius + 1][2 * radius + 1];
+    for (int dy = -radius; dy <= radius; ++dy)
+        for (int dx = -radius; dx <= radius; ++dx)
+            spatialW[dy + radius][dx + radius] =
+                std::exp((dx * dx + dy * dy) * invSigmaS2);
+
+    // Work on a copy so reads are not polluted by in-place writes.
+    const size_t bufSize = static_cast<size_t>(img.height) * img.stride;
+    std::vector<uint8_t> copy(img.data, img.data + bufSize);
+
+    for (int y = 0; y < img.height; ++y) {
+        uint8_t* outRow = img.data + y * img.stride;
+        for (int x = 0; x < img.width; ++x) {
+            const uint8_t* cPx = copy.data() + y * img.stride + x * 4;
+            float sumR = 0, sumG = 0, sumB = 0, wSum = 0;
+
+            for (int dy = -radius; dy <= radius; ++dy) {
+                int ny = y + dy;
+                if (ny < 0 || ny >= img.height) continue;
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    int nx = x + dx;
+                    if (nx < 0 || nx >= img.width) continue;
+
+                    const uint8_t* nPx = copy.data() + ny * img.stride + nx * 4;
+
+                    float diffR = from_u8(nPx[0]) - from_u8(cPx[0]);
+                    float diffG = from_u8(nPx[1]) - from_u8(cPx[1]);
+                    float diffB = from_u8(nPx[2]) - from_u8(cPx[2]);
+                    float rangeDist = diffR * diffR + diffG * diffG + diffB * diffB;
+
+                    float w = spatialW[dy + radius][dx + radius]
+                            * std::exp(rangeDist * invSigmaR2);
+
+                    sumR += from_u8(nPx[0]) * w;
+                    sumG += from_u8(nPx[1]) * w;
+                    sumB += from_u8(nPx[2]) * w;
+                    wSum += w;
+                }
+            }
+
+            uint8_t* oPx = outRow + x * 4;
+            if (wSum > 0.0f) {
+                oPx[0] = to_u8(sumR / wSum);
+                oPx[1] = to_u8(sumG / wSum);
+                oPx[2] = to_u8(sumB / wSum);
+            }
+            // alpha untouched
+        }
+    }
+}
+
+// ──────────────────── 4. applySharpen ──────────────────────
+// Unsharp mask: sharp = original + alpha * (original – blurred)
+
+void applySharpen(ImageBuffer& img, float strength) {
+    if (!img.data || strength <= 0.0f) return;
+
+    const int radius = 1; // 3x3 Gaussian blur kernel
+    // 3x3 Gaussian weights (sigma ~0.85).
+    static const float kernel[3][3] = {
+        {1.0f / 16, 2.0f / 16, 1.0f / 16},
+        {2.0f / 16, 4.0f / 16, 2.0f / 16},
+        {1.0f / 16, 2.0f / 16, 1.0f / 16}
+    };
+
+    const size_t bufSize = static_cast<size_t>(img.height) * img.stride;
+    std::vector<uint8_t> copy(img.data, img.data + bufSize);
+
+    for (int y = 0; y < img.height; ++y) {
+        uint8_t* outRow = img.data + y * img.stride;
+        for (int x = 0; x < img.width; ++x) {
+            float blurR = 0, blurG = 0, blurB = 0;
+
+            for (int dy = -radius; dy <= radius; ++dy) {
+                int ny = std::min(std::max(y + dy, 0), img.height - 1);
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    int nx = std::min(std::max(x + dx, 0), img.width - 1);
+                    const uint8_t* nPx = copy.data() + ny * img.stride + nx * 4;
+                    float w = kernel[dy + radius][dx + radius];
+                    blurR += from_u8(nPx[0]) * w;
+                    blurG += from_u8(nPx[1]) * w;
+                    blurB += from_u8(nPx[2]) * w;
+                }
+            }
+
+            const uint8_t* oPx = copy.data() + y * img.stride + x * 4;
+            float origR = from_u8(oPx[0]);
+            float origG = from_u8(oPx[1]);
+            float origB = from_u8(oPx[2]);
+
+            uint8_t* dPx = outRow + x * 4;
+            dPx[0] = to_u8(origR + strength * (origR - blurR));
+            dPx[1] = to_u8(origG + strength * (origG - blurG));
+            dPx[2] = to_u8(origB + strength * (origB - blurB));
+        }
+    }
+}
+
+// ──────────────────── 5. applyVignette ─────────────────────
+// cos^4 radial falloff from centre.
+
+void applyVignette(ImageBuffer& img, float strength) {
+    if (!img.data || strength <= 0.0f) return;
+
+    const float cx = img.width  * 0.5f;
+    const float cy = img.height * 0.5f;
+    // maxR = distance from centre to a corner.
+    const float maxR = std::sqrt(cx * cx + cy * cy);
+    const float invMaxR = 1.0f / maxR;
+
+    for (int y = 0; y < img.height; ++y) {
+        uint8_t* row = img.data + y * img.stride;
+        float dy = y - cy;
+        for (int x = 0; x < img.width; ++x) {
+            float dx = x - cx;
+            float r  = std::sqrt(dx * dx + dy * dy) * invMaxR; // [0, 1]
+
+            // cos^4 fall-off, mixed with original by strength.
+            float cosVal  = std::cos(r * 1.5707963f); // pi/2
+            float falloff = cosVal * cosVal * cosVal * cosVal;
+            float factor  = 1.0f - strength * (1.0f - falloff);
+
+            uint8_t* px = row + x * 4;
+            px[0] = to_u8(from_u8(px[0]) * factor);
+            px[1] = to_u8(from_u8(px[1]) * factor);
+            px[2] = to_u8(from_u8(px[2]) * factor);
+        }
+    }
+}
+
+// ──────────────────── 6. applyLeicaLook ────────────────────
+// Predefined tone curves + saturation + tint for four Leica film
+// emulations:  0 = Classic Chrome   1 = Monochrom
+//              2 = Vivid            3 = Natural
+
+// A simple smooth curve: shadow lift, midtone gamma, highlight roll-off.
+static inline float filmCurve(float v, float shadowLift, float gamma,
+                              float highlightCompress) {
+    // v in [0,1]
+    v = clampf(v, 0.0f, 1.0f);
+    // Lift shadows
+    v = shadowLift + (1.0f - shadowLift) * v;
+    // Gamma
+    v = std::pow(v, gamma);
+    // Shoulder roll-off (simple Reinhard)
+    v = v / (v + highlightCompress * (1.0f - v));
+    return v;
+}
+
+void applyLeicaLook(ImageBuffer& img, int lookType) {
+    if (!img.data) return;
+
+    // Parameters per look:  shadowLift, gamma, highlightCompress, satMul,
+    //                       rOffset, gOffset, bOffset
+    struct LeicaPreset {
+        float shadowLift;
+        float gamma;
+        float hlCompress;
+        float satMul;
+        float rOff, gOff, bOff;  // per-channel tint (additive, 0-255 scale)
+        bool  mono;
+    };
+
+    static const LeicaPreset presets[4] = {
+        // 0 – Classic Chrome: lifted shadows, slightly desaturated, cool-green tint
+        {0.03f, 0.95f, 0.15f, 0.80f,  -3.0f,  2.0f,  5.0f, false},
+        // 1 – Monochrom: full desaturation, contrasty, warm-black tint
+        {0.02f, 0.85f, 0.10f, 0.00f,   3.0f,  1.0f, -2.0f, true },
+        // 2 – Vivid: punchy contrast, high saturation, slightly warm
+        {0.00f, 0.90f, 0.05f, 1.40f,   4.0f,  0.0f, -3.0f, false},
+        // 3 – Natural: gentle curve, neutral saturation, no tint
+        {0.01f, 1.00f, 0.08f, 1.00f,   0.0f,  0.0f,  0.0f, false},
+    };
+
+    int idx = std::min(std::max(lookType, 0), 3);
+    const LeicaPreset& p = presets[idx];
+
+    // Build per-channel LUTs for the tone curve.
+    uint8_t curveLut[3][256];
+    for (int i = 0; i < 256; ++i) {
+        float v = i / 255.0f;
+        float curved = filmCurve(v, p.shadowLift, p.gamma, p.hlCompress);
+        curveLut[0][i] = to_u8(curved * 255.0f + p.rOff);
+        curveLut[1][i] = to_u8(curved * 255.0f + p.gOff);
+        curveLut[2][i] = to_u8(curved * 255.0f + p.bOff);
+    }
+
+    for (int y = 0; y < img.height; ++y) {
+        uint8_t* row = img.data + y * img.stride;
+        for (int x = 0; x < img.width; ++x) {
+            uint8_t* px = row + x * 4;
+
+            float r = from_u8(curveLut[0][px[0]]);
+            float g = from_u8(curveLut[1][px[1]]);
+            float b = from_u8(curveLut[2][px[2]]);
+
+            // Saturation adjustment (or full desat for Monochrom).
+            float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            if (p.mono) {
+                px[0] = to_u8(lum);
+                px[1] = to_u8(lum);
+                px[2] = to_u8(lum);
+            } else {
+                px[0] = to_u8(lum + p.satMul * (r - lum));
+                px[1] = to_u8(lum + p.satMul * (g - lum));
+                px[2] = to_u8(lum + p.satMul * (b - lum));
+            }
+        }
+    }
+}
+
+// ──────────────────── 7. blendFrames ───────────────────────
+// Weighted-average multi-frame blend (exposure-weight favours
+// mid-tones for HDR / night-mode stacking).
+
+void blendFrames(ImageBuffer* frames, int count, ImageBuffer& output) {
+    if (!frames || count <= 0 || !output.data) return;
+
+    // For each pixel accumulate weighted sums.
+    for (int y = 0; y < output.height; ++y) {
+        uint8_t* outRow = output.data + y * output.stride;
+        for (int x = 0; x < output.width; ++x) {
+            float sumR = 0, sumG = 0, sumB = 0, wTotal = 0;
+
+            for (int f = 0; f < count; ++f) {
+                if (!frames[f].data) continue;
+                if (y >= frames[f].height || x >= frames[f].width) continue;
+
+                const uint8_t* px =
+                    frames[f].data + y * frames[f].stride + x * 4;
+
+                float r = from_u8(px[0]);
+                float g = from_u8(px[1]);
+                float b = from_u8(px[2]);
+
+                // Exposure weight: Gaussian centred at 128 (mid-tones).
+                float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                float diff = (lum - 128.0f) / 80.0f;
+                float w = std::exp(-0.5f * diff * diff);
+
+                sumR += r * w;
+                sumG += g * w;
+                sumB += b * w;
+                wTotal += w;
+            }
+
+            uint8_t* oPx = outRow + x * 4;
+            if (wTotal > 0.0f) {
+                oPx[0] = to_u8(sumR / wTotal);
+                oPx[1] = to_u8(sumG / wTotal);
+                oPx[2] = to_u8(sumB / wTotal);
+            } else {
+                oPx[0] = oPx[1] = oPx[2] = 0;
+            }
+            oPx[3] = 255; // fully opaque
+        }
+    }
+}
+
+// ──────────────────── 8. computeEdgeMap ────────────────────
+// Sobel 3x3 edge detection for focus-peaking overlay.
+
+void computeEdgeMap(const ImageBuffer& img, ImageBuffer& edges,
+                    float threshold) {
+    if (!img.data || !edges.data) return;
+
+    // Sobel kernels
+    static const int Gx[3][3] = {{-1, 0, 1}, {-2, 0, 2}, {-1, 0, 1}};
+    static const int Gy[3][3] = {{-1, -2, -1}, { 0,  0,  0}, { 1,  2,  1}};
+
+    const float thresh2 = threshold * threshold; // compare squared magnitude
+
+    for (int y = 0; y < img.height; ++y) {
+        uint8_t* outRow = edges.data + y * edges.stride;
+        for (int x = 0; x < img.width; ++x) {
+            float gxSum = 0, gySum = 0;
+
+            for (int ky = -1; ky <= 1; ++ky) {
+                int ny = std::min(std::max(y + ky, 0), img.height - 1);
+                for (int kx = -1; kx <= 1; ++kx) {
+                    int nx = std::min(std::max(x + kx, 0), img.width - 1);
+                    const uint8_t* px =
+                        img.data + ny * img.stride + nx * 4;
+
+                    // Use luminance for edge detection.
+                    float lum = 0.2126f * from_u8(px[0])
+                              + 0.7152f * from_u8(px[1])
+                              + 0.0722f * from_u8(px[2]);
+
+                    gxSum += lum * Gx[ky + 1][kx + 1];
+                    gySum += lum * Gy[ky + 1][kx + 1];
+                }
+            }
+
+            float mag2 = gxSum * gxSum + gySum * gySum;
+            uint8_t edge = (mag2 >= thresh2) ? 255 : 0;
+
+            uint8_t* oPx = outRow + x * 4;
+            oPx[0] = edge;
+            oPx[1] = edge;
+            oPx[2] = edge;
+            oPx[3] = 255;
+        }
+    }
+}
+
+} // namespace hypercam

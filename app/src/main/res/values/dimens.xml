@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    HyperCam Dimension Resources
+    Consistent spacing, sizing, and radius values for the camera UI.
+-->
+<resources>
+
+    <!-- ════════════════════════════════════════════
+         Shutter Button
+         ════════════════════════════════════════════ -->
+    <dimen name="shutter_button_outer_size">72dp</dimen>
+    <dimen name="shutter_button_inner_size">60dp</dimen>
+    <dimen name="shutter_button_record_indicator_size">24dp</dimen>
+    <dimen name="shutter_button_ring_stroke">3dp</dimen>
+    <dimen name="shutter_button_margin_bottom">32dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Mode Carousel
+         ════════════════════════════════════════════ -->
+    <dimen name="mode_carousel_item_width">64dp</dimen>
+    <dimen name="mode_carousel_item_height">36dp</dimen>
+    <dimen name="mode_carousel_item_spacing">4dp</dimen>
+    <dimen name="mode_carousel_padding_horizontal">16dp</dimen>
+    <dimen name="mode_carousel_indicator_height">3dp</dimen>
+    <dimen name="mode_carousel_indicator_width">20dp</dimen>
+    <dimen name="mode_carousel_indicator_radius">1.5dp</dimen>
+    <dimen name="mode_carousel_margin_bottom">16dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Control Panel (Pro Mode / Settings Tray)
+         ════════════════════════════════════════════ -->
+    <dimen name="control_panel_height">120dp</dimen>
+    <dimen name="control_panel_padding">12dp</dimen>
+    <dimen name="control_slider_width">280dp</dimen>
+    <dimen name="control_slider_height">40dp</dimen>
+    <dimen name="control_slider_thumb_size">24dp</dimen>
+    <dimen name="control_label_width">48dp</dimen>
+    <dimen name="control_value_min_width">56dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Top Bar
+         ════════════════════════════════════════════ -->
+    <dimen name="top_bar_height">48dp</dimen>
+    <dimen name="top_bar_padding_horizontal">12dp</dimen>
+    <dimen name="top_bar_padding_top">4dp</dimen>
+    <dimen name="top_bar_icon_size">24dp</dimen>
+    <dimen name="top_bar_icon_padding">8dp</dimen>
+    <dimen name="top_bar_icon_touch_target">40dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Bottom Bar / Action Row
+         ════════════════════════════════════════════ -->
+    <dimen name="bottom_bar_height">96dp</dimen>
+    <dimen name="bottom_bar_padding_horizontal">24dp</dimen>
+    <dimen name="gallery_thumbnail_size">40dp</dimen>
+    <dimen name="gallery_thumbnail_radius">8dp</dimen>
+    <dimen name="switch_camera_icon_size">32dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Lens Selector Pills
+         ════════════════════════════════════════════ -->
+    <dimen name="lens_pill_size">36dp</dimen>
+    <dimen name="lens_pill_spacing">8dp</dimen>
+    <dimen name="lens_pill_margin_bottom">12dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Icon Sizes
+         ════════════════════════════════════════════ -->
+    <dimen name="icon_size_small">16dp</dimen>
+    <dimen name="icon_size_medium">24dp</dimen>
+    <dimen name="icon_size_large">32dp</dimen>
+    <dimen name="icon_size_xlarge">48dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Corner Radii
+         ════════════════════════════════════════════ -->
+    <dimen name="corner_radius_small">4dp</dimen>
+    <dimen name="corner_radius_medium">8dp</dimen>
+    <dimen name="corner_radius_large">12dp</dimen>
+    <dimen name="corner_radius_xlarge">16dp</dimen>
+    <dimen name="corner_radius_pill">24dp</dimen>
+    <dimen name="corner_radius_circle">999dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Text Sizes
+         ════════════════════════════════════════════ -->
+    <dimen name="text_size_caption">10sp</dimen>
+    <dimen name="text_size_small">12sp</dimen>
+    <dimen name="text_size_body">14sp</dimen>
+    <dimen name="text_size_subtitle">16sp</dimen>
+    <dimen name="text_size_title">20sp</dimen>
+    <dimen name="text_size_headline">24sp</dimen>
+    <dimen name="text_size_mode_label">13sp</dimen>
+    <dimen name="text_size_pro_control_label">11sp</dimen>
+    <dimen name="text_size_pro_control_value">14sp</dimen>
+    <dimen name="text_size_timer_countdown">72sp</dimen>
+    <dimen name="text_size_recording_time">14sp</dimen>
+    <dimen name="text_size_watermark">10sp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Spacing / Margins (generic)
+         ════════════════════════════════════════════ -->
+    <dimen name="spacing_xxs">2dp</dimen>
+    <dimen name="spacing_xs">4dp</dimen>
+    <dimen name="spacing_sm">8dp</dimen>
+    <dimen name="spacing_md">12dp</dimen>
+    <dimen name="spacing_lg">16dp</dimen>
+    <dimen name="spacing_xl">24dp</dimen>
+    <dimen name="spacing_xxl">32dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Grid Lines
+         ════════════════════════════════════════════ -->
+    <dimen name="grid_line_stroke_width">0.5dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Focus Ring (tap-to-focus)
+         ════════════════════════════════════════════ -->
+    <dimen name="focus_ring_size">72dp</dimen>
+    <dimen name="focus_ring_stroke_width">1.5dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Zoom Bar
+         ════════════════════════════════════════════ -->
+    <dimen name="zoom_bar_width">240dp</dimen>
+    <dimen name="zoom_bar_height">32dp</dimen>
+    <dimen name="zoom_bar_thumb_radius">10dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Settings Screen
+         ════════════════════════════════════════════ -->
+    <dimen name="settings_item_height">56dp</dimen>
+    <dimen name="settings_item_padding">16dp</dimen>
+    <dimen name="settings_category_margin_top">24dp</dimen>
+    <dimen name="settings_divider_height">0.5dp</dimen>
+
+    <!-- ════════════════════════════════════════════
+         Filter Thumbnail Carousel
+         ════════════════════════════════════════════ -->
+    <dimen name="filter_thumbnail_size">56dp</dimen>
+    <dimen name="filter_thumbnail_radius">8dp</dimen>
+    <dimen name="filter_thumbnail_spacing">8dp</dimen>
+    <dimen name="filter_thumbnail_selected_stroke">2dp</dimen>
+
+</resources>
