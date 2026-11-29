@@ -22,16 +22,6 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      # API 37 is a preview platform; it lives in channel 3 (canary) on the runner.
-      # We accept licences first, then install the preview platform + required build-tools.
-      - name: Install Android SDK platform 37 (preview channel)
-        run: |
-          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          # Accept all licences non-interactively
-          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          # Install API 37 from the canary/preview channel (channel=3)
-          "$SDKMANAGER" --channel=3 "platforms;android-37" "build-tools;35.0.0"
-
       - name: Cache Gradle packages
         uses: actions/cache@v4
         with:
