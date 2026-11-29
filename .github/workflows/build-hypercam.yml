@@ -31,8 +31,18 @@ jobs:
           distribution: 'temurin'
           java-version: ${{ matrix.java-version }}
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK (no legacy 'tools' package)
+        run: |
+          # GitHub-hosted runners already have the Android SDK at $ANDROID_SDK_ROOT.
+          # We only need to accept licences and ensure the required components are present.
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-37" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
