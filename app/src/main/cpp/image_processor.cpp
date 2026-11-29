@@ -959,4 +959,348 @@ void applyProgressiveBokeh(
     }
 }
 
+// ──────────────────── 13. alignAndFuseFrames ──────────────
+// Coarse global translation alignment + exposure/motion-adaptive fusion.
+
+void alignAndFuseFrames(
+    ImageBuffer* frames,
+    int count,
+    ImageBuffer& output,
+    float lumaStrength,
+    float chromaStrength
+) {
+    if (!frames || count <= 0 || !output.data) return;
+
+    const int w = output.width;
+    const int h = output.height;
+
+    if (count == 1) {
+        if (frames[0].data != output.data) {
+            for (int y = 0; y < h; ++y) {
+                std::memcpy(output.data + y * output.stride,
+                            frames[0].data + y * frames[0].stride,
+                            static_cast<size_t>(w) * 4);
+            }
+        }
+        return;
+    }
+
+    // ---- Coarse global motion estimation (translation only) ----
+    // Build a downscaled luma grid for the reference frame.
+    const int gridW = std::min(w, 64);
+    const int gridH = std::min(h, 48);
+    const int stepX = std::max(1, w / gridW);
+    const int stepY = std::max(1, h / gridH);
+    const int gw = w / stepX;
+    const int gh = h / stepY;
+
+    std::vector<float> refLum(static_cast<size_t>(gw) * gh);
+    for (int gy = 0; gy < gh; ++gy) {
+        const uint8_t* row = frames[0].data + gy * stepY * frames[0].stride;
+        for (int gx = 0; gx < gw; ++gx) {
+            const uint8_t* px = row + gx * stepX * 4;
+            refLum[gy * gw + gx] = 0.299f * px[0] + 0.587f * px[1] + 0.114f * px[2];
+        }
+    }
+
+    struct Shift { int dx, dy; };
+    std::vector<Shift> shifts(static_cast<size_t>(count));
+    shifts[0] = {0, 0};
+    const int searchRange = std::max(2, std::min(8, std::min(gw, gh) / 8));
+
+    for (int k = 1; k < count; ++k) {
+        float bestScore = -1.0e30f;
+        int bestDx = 0, bestDy = 0;
+        for (int dy = -searchRange; dy <= searchRange; ++dy) {
+            for (int dx = -searchRange; dx <= searchRange; ++dx) {
+                double acc = 0.0;
+                int n = 0;
+                for (int gy = 2; gy < gh - 2; gy += 2) {
+                    int sy = gy + dy;
+                    if (sy < 0 || sy >= gh) continue;
+                    const uint8_t* row = frames[k].data + sy * stepY * frames[k].stride;
+                    for (int gx = 2; gx < gw - 2; gx += 2) {
+                        int sx = gx + dx;
+                        if (sx < 0 || sx >= gw) continue;
+                        const uint8_t* px = row + sx * stepX * 4;
+                        float lum = 0.299f * px[0] + 0.587f * px[1] + 0.114f * px[2];
+                        float diff = lum - refLum[gy * gw + gx];
+                        acc += diff * diff;
+                        ++n;
+                    }
+                }
+                float score = (n > 0) ? -static_cast<float>(acc / n) : -1.0e30f;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestDx = dx;
+                    bestDy = dy;
+                }
+            }
+        }
+        shifts[k] = {bestDx * stepX, bestDy * stepY};
+    }
+
+    // ---- Exposure statistics for Mertens weighting ----
+    std::vector<float> meanLum(static_cast<size_t>(count), 1.0f);
+    {
+        const int stX = std::max(1, w / 32);
+        const int stY = std::max(1, h / 32);
+        for (int k = 0; k < count; ++k) {
+            double acc = 0.0; int samples = 0;
+            for (int y = 0; y < h; y += stY) {
+                const uint8_t* row = frames[k].data + y * frames[k].stride;
+                for (int x = 0; x < w; x += stX) {
+                    const uint8_t* px = row + x * 4;
+                    acc += 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
+                    ++samples;
+                }
+            }
+            meanLum[k] = static_cast<float>(acc / std::max(1, samples));
+        }
+    }
+
+    bool isHdrBracketed = false;
+    for (int k = 1; k < count; ++k) {
+        if (std::abs(meanLum[k] - meanLum[0]) > 8.0f) { isHdrBracketed = true; break; }
+    }
+
+    const float thresh = 22.0f + clampf(lumaStrength, 0.0f, 1.0f) * 30.0f;
+    const float invThresh2 = 1.0f / (thresh * thresh);
+
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* refRow = frames[0].data + y * frames[0].stride;
+        uint8_t* outRow = output.data + y * output.stride;
+        for (int x = 0; x < w; ++x) {
+            const uint8_t* rPx = refRow + x * 4;
+            float r0 = from_u8(rPx[0]);
+            float g0 = from_u8(rPx[1]);
+            float b0 = from_u8(rPx[2]);
+            float y0 = 0.299f * r0 + 0.587f * g0 + 0.114f * b0;
+
+            float sumR = r0, sumG = g0, sumB = b0, wSum = 1.0f;
+
+            for (int k = 1; k < count; ++k) {
+                int sx = x + shifts[k].dx;
+                int sy = y + shifts[k].dy;
+                if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
+                const uint8_t* kPx = frames[k].data + sy * frames[k].stride + sx * 4;
+                float rk = from_u8(kPx[0]);
+                float gk = from_u8(kPx[1]);
+                float bk = from_u8(kPx[2]);
+                float yk = 0.299f * rk + 0.587f * gk + 0.114f * bk;
+
+                float wt;
+                if (isHdrBracketed) {
+                    // Mertens well-exposedness + saturation + contrast, plus ghost rejection.
+                    float normY = yk / 255.0f;
+                    float d = (normY - 0.5f) / 0.28f;
+                    float wellExposed = std::exp(-0.5f * d * d) + 0.05f;
+                    float maxC = std::max(rk, std::max(gk, bk));
+                    float minC = std::min(rk, std::min(gk, bk));
+                    float sat = (maxC - minC) / 255.0f + 0.08f;
+                    float mertensW = wellExposed * std::pow(sat, 0.35f);
+                    float expScale = meanLum[0] / std::max(meanLum[k], 4.0f);
+                    float normDiff = std::abs(yk * expScale - y0);
+                    float ghostW = 1.0f / (1.0f + normDiff * normDiff * (1.0f / (42.0f * 42.0f)));
+                    if (meanLum[k] < meanLum[0] - 8.0f && y0 > 185.0f) mertensW *= 2.2f;
+                    else if (meanLum[k] > meanLum[0] + 8.0f && y0 < 68.0f) mertensW *= 1.85f;
+                    wt = mertensW * ghostW;
+                } else {
+                    float diff = (std::abs(rk - r0) + std::abs(gk - g0) + std::abs(bk - b0)) * 0.3333f;
+                    wt = 1.0f / (1.0f + diff * diff * invThresh2);
+                }
+                sumR += rk * wt; sumG += gk * wt; sumB += bk * wt; wSum += wt;
+            }
+            uint8_t* oPx = outRow + x * 4;
+            oPx[0] = to_u8(sumR / wSum);
+            oPx[1] = to_u8(sumG / wSum);
+            oPx[2] = to_u8(sumB / wSum);
+            oPx[3] = 255;
+        }
+    }
+
+    // Spatial chroma/luma denoise pass (same as temporalSpatialDenoise tail).
+    if ((lumaStrength <= 0.06f && chromaStrength <= 0.08f) ||
+        static_cast<size_t>(w) * h > 20000000) return;
+    denoiseYCbCr(output, lumaStrength, chromaStrength);
+}
+
+// ──────────────────── 14. chromaDenoiseNoTint ──────────────
+
+void chromaDenoiseNoTint(ImageBuffer& img, float strength) {
+    if (!img.data || strength <= 0.0f) return;
+    const int w = img.width;
+    const int h = img.height;
+    const size_t nPx = static_cast<size_t>(w) * h;
+    if (nPx > 24000000) return;
+
+    std::vector<uint8_t> yPlane(nPx), cbPlane(nPx), crPlane(nPx);
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = img.data + y * img.stride;
+        for (int x = 0; x < w; ++x) {
+            const uint8_t* px = row + x * 4;
+            float r = px[0], g = px[1], b = px[2];
+            size_t idx = static_cast<size_t>(y) * w + x;
+            yPlane[idx]  = to_u8(0.299f * r + 0.587f * g + 0.114f * b);
+            cbPlane[idx] = to_u8(128.0f - 0.168736f * r - 0.331264f * g + 0.5f * b);
+            crPlane[idx] = to_u8(128.0f + 0.5f * r - 0.418688f * g - 0.081312f * b);
+        }
+    }
+
+    const float sigmaC = 20.0f + clampf(strength, 0.0f, 1.0f) * 50.0f;
+    const float invSigmaC2 = -0.5f / (sigmaC * sigmaC);
+    float chromaLut[256];
+    for (int d = 0; d < 256; ++d)
+        chromaLut[d] = std::exp(static_cast<float>(d * d) * invSigmaC2);
+
+    static constexpr int kOff[25][2] = {
+        {-3,-3},{-1,-3},{0,-3},{1,-3},{3,-3},
+        {-3,-1},{-1,-1},{0,-1},{1,-1},{3,-1},
+        {-3, 0},{-1, 0},{0, 0},{1, 0},{3, 0},
+        {-3, 1},{-1, 1},{0, 1},{1, 1},{3, 1},
+        {-3, 3},{-1, 3},{0, 3},{1, 3},{3, 3}
+    };
+
+    for (int y = 0; y < h; ++y) {
+        uint8_t* outRow = img.data + y * img.stride;
+        for (int x = 0; x < w; ++x) {
+            const size_t cIdx = static_cast<size_t>(y) * w + x;
+            const int cY = yPlane[cIdx];
+            float sumCb = 0.0f, sumCr = 0.0f, wSum = 0.0f;
+            for (int t = 0; t < 25; ++t) {
+                int nx = std::min(std::max(x + kOff[t][0], 0), w - 1);
+                int ny = std::min(std::max(y + kOff[t][1], 0), h - 1);
+                size_t nIdx = static_cast<size_t>(ny) * w + nx;
+                int diffY = std::abs(static_cast<int>(yPlane[nIdx]) - cY);
+                float wt = chromaLut[diffY];
+                sumCb += cbPlane[nIdx] * wt;
+                sumCr += crPlane[nIdx] * wt;
+                wSum += wt;
+            }
+            float outCb = (sumCb / wSum) - 128.0f;
+            float outCr = (sumCr / wSum) - 128.0f;
+            // Deep-shadow chroma gate: force shadows neutral to kill tint/noise.
+            float shadowGate = clampf(cY / 40.0f, 0.0f, 1.0f);
+            outCb *= shadowGate;
+            outCr *= shadowGate;
+
+            uint8_t* oPx = outRow + x * 4;
+            oPx[0] = to_u8(cY + 1.402f * outCr);
+            oPx[1] = to_u8(cY - 0.344136f * outCb - 0.714136f * outCr);
+            oPx[2] = to_u8(cY + 1.772f * outCb);
+        }
+    }
+}
+
+// ──────────────────── 15. applyHighlightRecoveryTone ───────
+
+void applyHighlightRecoveryTone(
+    ImageBuffer& img,
+    float hdrStrength,
+    float contrast,
+    float saturation,
+    float clarity
+) {
+    if (!img.data) return;
+    const int w = img.width;
+    const int h = img.height;
+    const float hlShoulder = 0.72f;
+    const float rollGain = 0.80f + clampf(hdrStrength, 0.0f, 1.0f) * 1.10f;
+
+    for (int y = 0; y < h; ++y) {
+        uint8_t* row = img.data + y * img.stride;
+        for (int x = 0; x < w; ++x) {
+            uint8_t* px = row + x * 4;
+            float r = from_u8(px[0]) / 255.0f;
+            float g = from_u8(px[1]) / 255.0f;
+            float b = from_u8(px[2]) / 255.0f;
+
+            // Highlight recovery: if green is clipped but red/blue are not fully
+            // clipped, reconstruct highlight detail from the unclipped channels.
+            if (g >= 0.996f && (r < 0.985f || b < 0.985f)) {
+                float rec = 0.5f * (r + b);
+                g = std::min(g, rec + 0.02f);
+            }
+
+            float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+            // Filmic highlight shoulder roll-off (no global brightening).
+            float targetLum = lum;
+            if (targetLum > hlShoulder) {
+                float excess = targetLum - hlShoulder;
+                targetLum = hlShoulder + excess / (1.0f + rollGain * excess * 2.6f);
+            }
+            // Gentle midtone contrast S-curve; deep shadows untouched.
+            if (contrast != 1.0f) {
+                float mid = smoothstepf(0.0f, 1.0f, targetLum);
+                targetLum = clampf(targetLum + (mid - 0.5f) * (contrast - 1.0f) * 0.35f, 0.0f, 1.0f);
+            }
+
+            float lumScale = (lum > 0.001f) ? (targetLum / lum) : 1.0f;
+            r = clampf(r * lumScale, 0.0f, 1.0f);
+            g = clampf(g * lumScale, 0.0f, 1.0f);
+            b = clampf(b * lumScale, 0.0f, 1.0f);
+
+            // Saturation with deep-shadow chroma protection.
+            float newLum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            float shadowGate = clampf(newLum / 0.12f, 0.45f, 1.0f);
+            float effSat = (1.0f + (saturation - 1.0f) * shadowGate);
+            r = clampf(newLum + effSat * (r - newLum), 0.0f, 1.0f);
+            g = clampf(newLum + effSat * (g - newLum), 0.0f, 1.0f);
+            b = clampf(newLum + effSat * (b - newLum), 0.0f, 1.0f);
+
+            px[0] = to_u8(r * 255.0f);
+            px[1] = to_u8(g * 255.0f);
+            px[2] = to_u8(b * 255.0f);
+        }
+    }
+}
+
+// ──────────────────── 16. applySkinToneAwareColor ──────────
+
+void applySkinToneAwareColor(ImageBuffer& img, float saturation, float contrast) {
+    if (!img.data) return;
+    const int w = img.width;
+    const int h = img.height;
+
+    for (int y = 0; y < h; ++y) {
+        uint8_t* row = img.data + y * img.stride;
+        for (int x = 0; x < w; ++x) {
+            uint8_t* px = row + x * 4;
+            float r = from_u8(px[0]) / 255.0f;
+            float g = from_u8(px[1]) / 255.0f;
+            float b = from_u8(px[2]) / 255.0f;
+
+            float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+            // South-Asian skin-tone detection in normalized RGB:
+            // warm hue (R>G>B), moderate saturation, mid-to-high luminance.
+            bool isSkin =
+                (r > g && g > b) &&
+                ((r - b) > 0.08f) && ((r - b) < 0.42f) &&
+                (lum > 0.28f) && (lum < 0.92f) &&
+                ((r - g) < 0.22f);
+
+            float effSat = isSkin ? (1.0f + (saturation - 1.0f) * 0.35f) : saturation;
+            r = clampf(lum + effSat * (r - lum), 0.0f, 1.0f);
+            g = clampf(lum + effSat * (g - lum), 0.0f, 1.0f);
+            b = clampf(lum + effSat * (b - lum), 0.0f, 1.0f);
+
+            // Gentle contrast S-curve around mid; protect skin from harsh contrast.
+            if (contrast != 1.0f) {
+                float cAmt = isSkin ? (contrast - 1.0f) * 0.4f : (contrast - 1.0f);
+                float s = clampf(0.5f + (lum - 0.5f) * (1.0f + cAmt * 0.5f), 0.0f, 1.0f);
+                float scale = (lum > 0.001f) ? (s / lum) : 1.0f;
+                r = clampf(r * scale, 0.0f, 1.0f);
+                g = clampf(g * scale, 0.0f, 1.0f);
+                b = clampf(b * scale, 0.0f, 1.0f);
+            }
+
+            px[0] = to_u8(r * 255.0f);
+            px[1] = to_u8(g * 255.0f);
+            px[2] = to_u8(b * 255.0f);
+        }
+    }
+}
+
 } // namespace hypercam

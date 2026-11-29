@@ -385,4 +385,87 @@ Java_com_hypercam_processing_NativeProcessor_nativeApplyProgressiveBokeh(
     unlockBitmap(env, bitmap);
 }
 
+// ---- nativeAlignAndFuseFrames ---------------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeAlignAndFuseFrames(
+        JNIEnv* env, jobject /*thiz*/,
+        jobjectArray bitmaps, jobject output,
+        jfloat lumaStrength, jfloat chromaStrength) {
+
+    jint count = env->GetArrayLength(bitmaps);
+    if (count <= 0) return;
+
+    hypercam::ImageBuffer outBuf{};
+    if (!lockBitmap(env, output, outBuf)) return;
+
+    std::vector<jobject> frameBitmaps(static_cast<size_t>(count));
+    std::vector<hypercam::ImageBuffer> frameBufs(static_cast<size_t>(count));
+    bool allLocked = true;
+
+    for (int i = 0; i < count; ++i) {
+        frameBitmaps[i] = env->GetObjectArrayElement(bitmaps, i);
+        if (!frameBitmaps[i] || !lockBitmap(env, frameBitmaps[i], frameBufs[i])) {
+            allLocked = false;
+            for (int j = 0; j < i; ++j) unlockBitmap(env, frameBitmaps[j]);
+            break;
+        }
+        if (frameBufs[i].width != outBuf.width || frameBufs[i].height != outBuf.height) {
+            // Dimension mismatch: skip this frame rather than fuse garbage.
+            unlockBitmap(env, frameBitmaps[i]);
+            frameBitmaps[i] = nullptr;
+        }
+    }
+
+    if (allLocked) {
+        hypercam::alignAndFuseFrames(
+            frameBufs.data(), count, outBuf,
+            static_cast<float>(lumaStrength), static_cast<float>(chromaStrength)
+        );
+        for (int i = 0; i < count; ++i)
+            if (frameBitmaps[i]) unlockBitmap(env, frameBitmaps[i]);
+    }
+
+    unlockBitmap(env, output);
+}
+
+// ---- nativeChromaDenoiseNoTint --------------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeChromaDenoiseNoTint(
+        JNIEnv* env, jobject /*thiz*/,
+        jobject bitmap, jfloat strength) {
+
+    hypercam::ImageBuffer buf{};
+    if (!lockBitmap(env, bitmap, buf)) return;
+    hypercam::chromaDenoiseNoTint(buf, static_cast<float>(strength));
+    unlockBitmap(env, bitmap);
+}
+
+// ---- nativeApplyHighlightRecoveryTone -------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeApplyHighlightRecoveryTone(
+        JNIEnv* env, jobject /*thiz*/,
+        jobject bitmap,
+        jfloat hdrStrength, jfloat contrast, jfloat saturation, jfloat clarity) {
+
+    hypercam::ImageBuffer buf{};
+    if (!lockBitmap(env, bitmap, buf)) return;
+    hypercam::applyHighlightRecoveryTone(
+        buf, static_cast<float>(hdrStrength), static_cast<float>(contrast),
+        static_cast<float>(saturation), static_cast<float>(clarity)
+    );
+    unlockBitmap(env, bitmap);
+}
+
+// ---- nativeApplySkinToneAwareColor ----------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeApplySkinToneAwareColor(
+        JNIEnv* env, jobject /*thiz*/,
+        jobject bitmap, jfloat saturation, jfloat contrast) {
+
+    hypercam::ImageBuffer buf{};
+    if (!lockBitmap(env, bitmap, buf)) return;
+    hypercam::applySkinToneAwareColor(buf, static_cast<float>(saturation), static_cast<float>(contrast));
+    unlockBitmap(env, bitmap);
+}
+
 } // extern "C"

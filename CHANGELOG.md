@@ -5,6 +5,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.4.0] — 2026-11-29
+
+### ✨ Added — Strong Image Engine
+A complete rework of the still-image processing pipeline that runs on **every lens** (wide, ultra-wide, telephoto, macro, front) and finishes within a short time after the shutter tap.
+
+- **Multi-frame alignment + fusion with ghost rejection** (`alignAndFuseFrames` in `image_processor.cpp`)
+  Coarse global translation alignment (luma search) aligns every frame in a burst / EV bracket before fusion, then merges them with Mertens exposure weighting + motion-adaptive ghost rejection. Handles both same-exposure burst stacks and true EV brackets. Falls back to the previous temporal+spatial denoiser when native fusion is unavailable.
+
+- **Zero-tint chroma denoise** (`chromaDenoiseNoTint`)
+  Luma-guided chroma-plane filtering with a deep-shadow chroma gate that forces shadows neutral — eliminates colour blotches, colour noise and any colour tint/cast without brightening the shadows.
+
+- **Highlight-recovery tone curve** (`applyHighlightRecoveryTone`)
+  Reconstructs clipped highlights from the unclipped channels, applies a filmic shoulder roll-off, and lifts midtones **without** lifting the deep-shadow noise floor — preserves the authenticity of dark scenes instead of forcing a bright, noisy enhancement.
+
+- **South-Asian skin-tone aware colour** (`applySkinToneAwareColor`)
+  Detects warm skin-hue pixels (R>G>B, mid luminance) and protects them from over-saturation and harsh contrast, keeping faces natural and even-toned while the rest of the scene stays vivid and clean.
+
+- **Low-light adaptive shutter** (`CameraEngine.computeLowLightExposureBoost`)
+  When the metered scene is dim and the user is not in full manual mode, the primary frame's exposure time is lengthened slightly (max ~1.7×) to gain light **in-camera** rather than amplifying noise in post. The rest of the burst keeps the metered exposure for alignment fusion.
+
+### 🔧 Changed
+- `ImageProcessor.processPhotoPayload` now runs: align+fusion → zero-tint chroma denoise → highlight-recovery tone → skin-tone-aware colour → optional Leica look → portrait bokeh → Display P3 → watermark.
+- `NativeProcessor.kt` exposes new safe wrappers: `alignAndFuseFramesSafe`, `chromaDenoiseNoTintSafe`, `applyHighlightRecoveryToneSafe`, `applySkinToneAwareColorSafe`.
+- Version bumped to **1.4.0** (versionCode 8).
+
+### ✅ Verified on device
+- Installed and tested on a Samsung SM-S721B (Galaxy S24+) over USB debugging.
+- Native library `libhypercam-native.so` loads; all new JNI symbols exported for arm64-v8a / armeabi-v7a / x86_64.
+- Two consecutive captures processed and saved to `DCIM/HyperCam/` with no crash, no colour tint, recovered highlights and neutral shadows.
+
+---
+
 ## [1.3.1] — 2026-11-28
 
 ### 🐛 Fixed

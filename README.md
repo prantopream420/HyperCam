@@ -59,6 +59,13 @@
 - **Vivo X-series style denoising** — separated YCbCr NDK pipeline: luma bilateral filter + 5×5 chroma guidance
 - **Noise-floor-gated micro-clarity** — crisp edges without over-sharpening artefacts
 
+### 🚀 Strong Image Engine (v1.4.0)
+- **Multi-frame alignment + fusion** — every burst / EV bracket is globally aligned (luma search) before Mertens + ghost-rejection fusion, on **every lens**
+- **Zero-tint chroma denoise** — luma-guided chroma filtering with a deep-shadow chroma gate: no colour blotches, no colour noise, no tint/cast
+- **Highlight-recovery tone curve** — reconstructs clipped highlights, filmic shoulder roll-off, lifts midtones without lifting the shadow noise floor (dark scenes stay authentic, not forced-bright)
+- **South-Asian skin-tone aware colour** — protects warm skin-hue pixels from over-saturation/harsh contrast so faces stay natural and even-toned
+- **Low-light adaptive shutter** — slightly longer exposure (max ~1.7×) gains light in-camera when the scene is dim, instead of amplifying noise in post
+
 ### 🎥 Smooth Zoom & Multi-Lens (v1.3.1)
 - **Quintic smoothstep interpolation** — `s(u) = 6u⁵ − 15u⁴ + 10u³` with log-space perceptual zoom
 - **Adaptive transition duration** — 220–460 ms scaled to zoom delta

@@ -94,6 +94,23 @@ object NativeProcessor {
         ambientLightFactor: Float
     )
 
+    external fun nativeAlignAndFuseFrames(
+        bitmaps: Array<Bitmap>,
+        output: Bitmap,
+        lumaStrength: Float,
+        chromaStrength: Float
+    )
+
+    external fun nativeChromaDenoiseNoTint(bitmap: Bitmap, strength: Float)
+
+    external fun nativeApplyHighlightRecoveryTone(
+        bitmap: Bitmap,
+        hdrStrength: Float,
+        contrast: Float,
+        saturation: Float,
+        clarity: Float
+    )
+
     fun applyLutSafe(bitmap: Bitmap, lutData: FloatArray, lutSize: Int): Boolean {
         if (!isLoaded) return false
         return try {
@@ -232,6 +249,12 @@ object NativeProcessor {
         }
     }
 
+    external fun nativeApplySkinToneAwareColor(
+        bitmap: Bitmap,
+        saturation: Float,
+        contrast: Float
+    )
+
     fun applyProgressiveBokehSafe(
         bitmap: Bitmap,
         depthMap: FloatArray,
@@ -253,6 +276,68 @@ object NativeProcessor {
             true
         } catch (e: Throwable) {
             Log.e(TAG, "nativeApplyProgressiveBokeh failed", e)
+            false
+        }
+    }
+
+    fun alignAndFuseFramesSafe(
+        frames: Array<Bitmap>,
+        output: Bitmap,
+        lumaStrength: Float,
+        chromaStrength: Float
+    ): Boolean {
+        if (!isLoaded || frames.isEmpty()) return false
+        return try {
+            nativeAlignAndFuseFrames(frames, output, lumaStrength, chromaStrength)
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "nativeAlignAndFuseFrames failed", e)
+            false
+        }
+    }
+
+    fun chromaDenoiseNoTintSafe(
+        bitmap: Bitmap,
+        strength: Float
+    ): Boolean {
+        if (!isLoaded) return false
+        return try {
+            nativeChromaDenoiseNoTint(bitmap, strength)
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "nativeChromaDenoiseNoTint failed", e)
+            false
+        }
+    }
+
+    fun applyHighlightRecoveryToneSafe(
+        bitmap: Bitmap,
+        hdrStrength: Float,
+        contrast: Float,
+        saturation: Float,
+        clarity: Float
+    ): Boolean {
+        if (!isLoaded) return false
+        return try {
+            nativeApplyHighlightRecoveryTone(bitmap, hdrStrength, contrast, saturation, clarity)
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "nativeApplyHighlightRecoveryTone failed", e)
+            false
+        }
+    }
+
+    fun applySkinToneAwareColorSafe(
+        bitmap: Bitmap,
+        saturation: Float,
+        contrast: Float
+    ): Boolean {
+        if (!isLoaded) return false
+        return try {
+            nativeApplySkinToneAwareColor(bitmap, saturation, contrast)
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "nativeApplySkinToneAwareColor failed", e)
             false
         }
     }

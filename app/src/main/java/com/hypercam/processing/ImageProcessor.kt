@@ -121,7 +121,9 @@ class ImageProcessor(private val context: Context) {
         val focusDist = captureResult?.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: config.focusDistance
         val isHighRes = bitmap.width.toLong() * bitmap.height.toLong() > 25_000_000L
 
-        // 1. Multi-frame temporal + YCbCr luma/chroma spatial denoising in NDK C++
+        // 1. Multi-frame alignment + fusion with ghost rejection (handles burst
+        //    stacks and true EV brackets). Falls back to temporal+spatial denoise
+        //    when native fusion is unavailable.
         val lumaNr = when {
             isHighRes && alignedExtras.isEmpty() -> 0.08f
             mode == CameraMode.NIGHT -> ((iso - 50f) / 850f).coerceIn(0.32f, 0.85f)
@@ -135,16 +137,32 @@ class ImageProcessor(private val context: Context) {
 
         val allFrames = (listOf(bitmap) + alignedExtras).toTypedArray()
         val denoisedOut = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
-        if (NativeProcessor.temporalSpatialDenoiseSafe(allFrames, denoisedOut, lumaNr, chromaNr)) {
+        val fused = NativeProcessor.alignAndFuseFramesSafe(allFrames, denoisedOut, lumaNr, chromaNr)
+        if (!fused) {
+            // Fallback: previous temporal-spatial path. If that also fails, keep
+            // the original bitmap and recycle the scratch output.
+            val fallbackOk = NativeProcessor.temporalSpatialDenoiseSafe(allFrames, denoisedOut, lumaNr, chromaNr)
+            if (fallbackOk) {
+                bitmap.recycle()
+                alignedExtras.forEach { it.recycle() }
+                bitmap = denoisedOut
+            } else {
+                denoisedOut.recycle()
+                alignedExtras.forEach { it.recycle() }
+            }
+        } else {
             bitmap.recycle()
             alignedExtras.forEach { it.recycle() }
             bitmap = denoisedOut
-        } else {
-            denoisedOut.recycle()
-            alignedExtras.forEach { it.recycle() }
         }
 
-        // 2. Vivo X-series / HyperOS Color Science, HDR Tone Mapping & Highlight Roll-off
+        // 2. Zero-tint chroma denoise with luma guidance + deep-shadow chroma gate.
+        //    Eliminates any residual colour blotches / tint without brightening shadows.
+        NativeProcessor.chromaDenoiseNoTintSafe(bitmap, chromaNr)
+
+        // 3. Highlight-recovery aware tone curve: recovers clipped highlights from
+        //    the green channel, applies a filmic shoulder, lifts midtones without
+        //    lifting the noise floor in deep shadows (authenticity preserved).
         val hdrStrength = when {
             mode == CameraMode.NIGHT -> 0.90f
             hdrEnabled -> 0.86f
@@ -164,18 +182,13 @@ class ImageProcessor(private val context: Context) {
             else -> 0.20f
         }
 
-        if (!NativeProcessor.applyHyperOsToneAndColorSafe(bitmap, hdrStrength, contrast, saturation, clarity)) {
-            NativeProcessor.processImageSafe(
-                bitmap = bitmap,
-                brightness = if (mode == CameraMode.NIGHT) 0.03f else 0f,
-                contrast = contrast,
-                saturation = saturation,
-                sharpness = 0f,
-                noiseReduction = 0f
-            )
-        }
+        NativeProcessor.applyHighlightRecoveryToneSafe(bitmap, hdrStrength, contrast, saturation, clarity)
 
-        // 3. Optional Leica Look
+        // 4. South-Asian skin-tone aware saturation & contrast: keeps faces natural
+        //    and even-toned while leaving the rest of the scene vivid & clean.
+        NativeProcessor.applySkinToneAwareColorSafe(bitmap, saturation, contrast)
+
+        // 5. Optional Leica Look (native C++ tone curves).
         if (leicaLook != LeicaLook.NATURAL) {
             applyLeicaColorScience(bitmap, leicaLook)
         }

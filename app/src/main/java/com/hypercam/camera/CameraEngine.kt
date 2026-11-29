@@ -954,6 +954,34 @@ class CameraEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Estimates a slightly longer shutter time for the primary frame when the
+     * metered scene is dark. Returns `null` when no boost is warranted (bright
+     * scene, manual exposure, missing metering data, or already-long exposure).
+     *
+     * The boost is intentionally small (max ~1.7×) so it gains light in-camera
+     * without introducing motion blur, and never brightens deep shadows in post.
+     */
+    private fun computeLowLightExposureBoost(
+        config: CaptureConfig,
+        baseExpNs: Long?,
+        baseIso: Int?
+    ): Long? {
+        if (config.isManualExposure) return null
+        val exp = baseExpNs ?: return null
+        val iso = baseIso ?: return null
+        // Only boost when the metered exposure is genuinely short (bright-ish AE)
+        // AND ISO is being pushed high, which indicates a dim scene.
+        val isDimScene = iso >= 800 || exp <= 20_000_000L
+        if (!isDimScene) return null
+        // Don't lengthen an already-slow shutter (risk of blur).
+        if (exp >= 30_000_000L) return null
+        val info = getCurrentCameraInfo()
+        val maxExp = info?.exposureRange?.upper ?: 120_000_000L
+        val boosted = (exp * 1.7).toLong().coerceAtMost(maxExp)
+        return if (boosted > exp) boosted else null
+    }
+
     private fun captureStillPicture(config: CaptureConfig) {
         captureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
         captureTimeoutRunnable = null
@@ -982,6 +1010,13 @@ class CameraEngine(private val context: Context) {
             val baseIso = lastCaptureResult?.get(CaptureResult.SENSOR_SENSITIVITY)
             val isHdrBracketing = expectedBurstFrames >= 3 && config.hdrEnabled && !config.isManualExposure
             val useManualExposureBracket = isHdrBracketing && baseExpNs != null && baseIso != null && baseExpNs > 0L
+
+            // Low-light adaptive exposure: when the metered scene is dark and the
+            // user is not in full manual mode, slightly lengthen the exposure time
+            // (gain light in-camera) instead of aggressively brightening in post,
+            // which would only amplify noise and destroy authenticity.
+            val lowLightBoost = computeLowLightExposureBoost(config, baseExpNs, baseIso)
+
             val requests = (0 until expectedBurstFrames).map { frameIdx ->
                 val frameConfig = if (useManualExposureBracket) {
                     val bracketExp = when (frameIdx) {
@@ -1000,6 +1035,10 @@ class CameraEngine(private val context: Context) {
                         if (evRange != null) v.coerceIn(evRange.lower, evRange.upper) else v
                     }
                     config.copy(ev = targetEv)
+                } else if (lowLightBoost != null && frameIdx == 0) {
+                    // Apply the longer shutter only to the primary frame; the rest
+                    // of a burst keep the metered exposure for alignment fusion.
+                    config.copy(shutterSpeed = lowLightBoost)
                 } else {
                     config
                 }

@@ -85,6 +85,45 @@ void applyProgressiveBokeh(
     float ambientLightFactor
 );
 
+// ---- v1.4.0 "Strong Image Engine" additions ------------------------------
+
+// Global alignment + multi-frame fusion with ghost rejection.
+// Estimates a per-frame translation (dx,dy) relative to the reference frame
+// using a coarse luminance search, then fuses [count] frames with
+// exposure-aware (Mertens) + motion-adaptive weights. Handles both
+// same-exposure burst stacks and true EV brackets.
+void alignAndFuseFrames(
+    ImageBuffer* frames,
+    int count,
+    ImageBuffer& output,
+    float lumaStrength,
+    float chromaStrength
+);
+
+// Zero-tint chroma denoise: strong chroma-plane filtering with luma guidance
+// and a deep-shadow chroma gate so no colour blotches or tint remain.
+void chromaDenoiseNoTint(ImageBuffer& img, float strength);
+
+// Highlight-recovery aware tone curve. Recovers clipped highlights from the
+// green channel, applies a filmic shoulder, and lifts midtones without lifting
+// the noise floor in deep shadows (authenticity preserving).
+void applyHighlightRecoveryTone(
+    ImageBuffer& img,
+    float hdrStrength,
+    float contrast,
+    float saturation,
+    float clarity
+);
+
+// South-Asian skin-tone aware saturation & contrast. Protects skin-hue pixels
+// from over-saturation so faces keep natural, even tone while the rest of the
+// scene stays vivid and clean.
+void applySkinToneAwareColor(
+    ImageBuffer& img,
+    float saturation,
+    float contrast
+);
+
 } // namespace hypercam
 
 #endif // HYPERCAM_IMAGE_PROCESSOR_H
