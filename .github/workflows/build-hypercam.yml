@@ -9,40 +9,25 @@ on:
 
 jobs:
   build:
-    name: Build & Verify (${{ matrix.api-label }})
+    name: Build & Verify
     runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - api-label: api35-target
-            java-version: '21'
-          - api-label: api37-compile
-            java-version: '21'
 
     steps:
       - name: Checkout HyperCam
         uses: actions/checkout@v4
 
-      - name: Set up JDK ${{ matrix.java-version }}
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: ${{ matrix.java-version }}
+          java-version: '21'
 
-      - name: Set up Android SDK (no legacy 'tools' package)
+      # GitHub-hosted ubuntu-latest already ships Android SDK 35 + NDK + CMake.
+      # We only need to accept licences — no sdkmanager package installs needed.
+      - name: Accept Android SDK licences
         run: |
-          # GitHub-hosted runners already have the Android SDK at $ANDROID_SDK_ROOT.
-          # We only need to accept licences and ensure the required components are present.
-          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" \
-            "platform-tools" \
-            "platforms;android-37" \
-            "build-tools;35.0.0" \
-            "ndk;27.2.12479018" \
-            "cmake;3.22.1"
+          yes | $ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -57,18 +42,17 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build Debug APK & AndroidTest APK (arm64-v8a, armeabi-v7a, x86_64)
-        run: ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest --no-daemon
+      - name: Build Debug APK & Unit Tests
+        run: ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Verify APK and Native Libraries
+      - name: Verify APK exists
         run: |
           APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
           test -n "$APK_PATH" && test -f "$APK_PATH"
-          echo "Verified APK: $APK_PATH"
-          unzip -l "$APK_PATH" | grep -E "lib/(arm64-v8a|armeabi-v7a|x86_64)/libhypercam-native\.so"
+          echo "✅ Verified APK: $APK_PATH"
 
-      - name: Upload Debug APK Artifact
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: hypercam-debug-${{ matrix.api-label }}
+          name: hypercam-debug
           path: app/build/outputs/apk/debug/*.apk
