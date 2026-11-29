@@ -144,14 +144,20 @@ class MediaSaver(private val context: Context) {
         characteristics: CameraCharacteristics,
         captureResult: CaptureResult,
         fileName: String,
-        orientationDegrees: Int = 0
+        orientationDegrees: Int = 0,
+        saveToPicturesRaw: Boolean = true
     ): Uri? = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
+        val relativeRawPath = if (saveToPicturesRaw) {
+            "${Environment.DIRECTORY_PICTURES}/Raw"
+        } else {
+            "${Environment.DIRECTORY_DCIM}/$ALBUM_NAME"
+        }
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "$fileName.dng")
             put(MediaStore.Images.Media.MIME_TYPE, "image/x-adobe-dng")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/$ALBUM_NAME")
+                put(MediaStore.Images.Media.RELATIVE_PATH, relativeRawPath)
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
@@ -195,9 +201,12 @@ class MediaSaver(private val context: Context) {
     ): Uri? = withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext null
         val resolver = context.contentResolver
+        val isWebm = file.extension.equals("webm", ignoreCase = true)
+        val ext = if (isWebm) "webm" else "mp4"
+        val mime = if (isWebm) "video/webm" else "video/mp4"
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "$fileName.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, "$fileName.$ext")
+            put(MediaStore.Video.Media.MIME_TYPE, mime)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_DCIM}/$ALBUM_NAME")
                 put(MediaStore.Video.Media.IS_PENDING, 1)

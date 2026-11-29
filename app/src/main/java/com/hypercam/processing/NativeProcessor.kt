@@ -47,9 +47,14 @@ object NativeProcessor {
         yBuffer: ByteBuffer,
         uBuffer: ByteBuffer,
         vBuffer: ByteBuffer,
+        yOffset: Int,
+        uOffset: Int,
+        vOffset: Int,
         yStride: Int,
-        uvStride: Int,
-        uvPixelStride: Int,
+        uStride: Int,
+        vStride: Int,
+        uPixelStride: Int,
+        vPixelStride: Int,
         width: Int,
         height: Int,
         outBitmap: Bitmap
@@ -58,6 +63,12 @@ object NativeProcessor {
     external fun nativeTemporalSpatialDenoise(
         bitmaps: Array<Bitmap>,
         output: Bitmap,
+        lumaStrength: Float,
+        chromaStrength: Float
+    )
+
+    external fun nativeDenoiseYCbCr(
+        bitmap: Bitmap,
         lumaStrength: Float,
         chromaStrength: Float
     )
@@ -150,15 +161,22 @@ object NativeProcessor {
         uBuffer: ByteBuffer,
         vBuffer: ByteBuffer,
         yStride: Int,
-        uvStride: Int,
-        uvPixelStride: Int,
+        uStride: Int,
+        vStride: Int,
+        uPixelStride: Int,
+        vPixelStride: Int,
         width: Int,
         height: Int,
         outBitmap: Bitmap
     ): Boolean {
-        if (!isLoaded) return false
+        if (!isLoaded || !yBuffer.isDirect || !uBuffer.isDirect || !vBuffer.isDirect) return false
         return try {
-            nativeYuv420ToRgba(yBuffer, uBuffer, vBuffer, yStride, uvStride, uvPixelStride, width, height, outBitmap)
+            nativeYuv420ToRgba(
+                yBuffer, uBuffer, vBuffer,
+                yBuffer.position(), uBuffer.position(), vBuffer.position(),
+                yStride, uStride, vStride, uPixelStride, vPixelStride,
+                width, height, outBitmap
+            )
             true
         } catch (e: Throwable) {
             Log.e(TAG, "nativeYuv420ToRgba failed", e)
@@ -178,6 +196,21 @@ object NativeProcessor {
             true
         } catch (e: Throwable) {
             Log.e(TAG, "nativeTemporalSpatialDenoise failed", e)
+            false
+        }
+    }
+
+    fun denoiseYCbCrSafe(
+        bitmap: Bitmap,
+        lumaStrength: Float,
+        chromaStrength: Float
+    ): Boolean {
+        if (!isLoaded) return false
+        return try {
+            nativeDenoiseYCbCr(bitmap, lumaStrength, chromaStrength)
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "nativeDenoiseYCbCr failed", e)
             false
         }
     }

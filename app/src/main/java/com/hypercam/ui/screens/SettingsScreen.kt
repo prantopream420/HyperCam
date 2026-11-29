@@ -106,6 +106,12 @@ fun SettingsScreen(
                         onCheckedChange = { v -> onUpdateSettings { it.copy(trueHdrEnabled = v) } }
                     )
                     SettingsSwitchRow(
+                        title = "Save RAW to Pictures/Raw",
+                        subtitle = "Route DNG files to Pictures/Raw/ instead of DCIM/HyperCam",
+                        checked = settings.saveRawToPicturesRaw,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(saveRawToPicturesRaw = v) } }
+                    )
+                    SettingsSwitchRow(
                         title = "Mirror Front Camera",
                         subtitle = "Save selfies as previewed on screen",
                         checked = settings.frontMirrorEnabled,
@@ -146,12 +152,22 @@ fun SettingsScreen(
                     )
                     SettingsCycleRow(
                         title = "Video Encoder",
-                        subtitle = "HEVC saves space with higher detail; H.264 for compatibility",
+                        subtitle = "HEVC saves space; AV1 (API 33+ hardware) or H.264",
                         value = settings.videoEncoder.label,
                         onClick = {
                             val entries = VideoEncoderOption.entries
                             val next = entries[(entries.indexOf(settings.videoEncoder) + 1) % entries.size]
                             onUpdateSettings { it.copy(videoEncoder = next) }
+                        }
+                    )
+                    SettingsCycleRow(
+                        title = "Video Bitrate",
+                        subtitle = "Higher bitrate preserves more detail in motion",
+                        value = settings.videoBitrate.label,
+                        onClick = {
+                            val entries = VideoBitrateOption.entries
+                            val next = entries[(entries.indexOf(settings.videoBitrate) + 1) % entries.size]
+                            onUpdateSettings { it.copy(videoBitrate = next) }
                         }
                     )
                     SettingsSwitchRow(

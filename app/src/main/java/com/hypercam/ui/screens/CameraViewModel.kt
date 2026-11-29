@@ -124,6 +124,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _logVideoEnabled = MutableStateFlow(false)
     val logVideoEnabled: StateFlow<Boolean> = _logVideoEnabled.asStateFlow()
 
+    private val _videoProfile = MutableStateFlow(VideoProfile.STOCK)
+    val videoProfile: StateFlow<VideoProfile> = _videoProfile.asStateFlow()
+
+    private val _is50MpSupported = MutableStateFlow(true)
+    val is50MpSupported: StateFlow<Boolean> = _is50MpSupported.asStateFlow()
+
+    private val _isAv1Supported = MutableStateFlow(FeatureFlags.isAv1VideoSupported())
+    val isAv1Supported: StateFlow<Boolean> = _isAv1Supported.asStateFlow()
+
+    private val _isLogVideoSupported = MutableStateFlow(true)
+    val isLogVideoSupported: StateFlow<Boolean> = _isLogVideoSupported.asStateFlow()
+
+    private val _isRawSupported = MutableStateFlow(true)
+    val isRawSupported: StateFlow<Boolean> = _isRawSupported.asStateFlow()
+
+    private val _isZoomSupported = MutableStateFlow(true)
+    val isZoomSupported: StateFlow<Boolean> = _isZoomSupported.asStateFlow()
+
     private val _lastCapturedUri = MutableStateFlow<Uri?>(null)
     val lastCapturedUri: StateFlow<Uri?> = _lastCapturedUri.asStateFlow()
 
@@ -205,6 +223,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun setupEngineCallbacks() {
         cameraEngine.onCameraOpened = { info ->
             _currentCameraInfo.value = info
+            val chars = cameraEngine.getCameraCharacteristics()
+            _is50MpSupported.value = FeatureFlags.is50MpUnbinnedSupported(chars)
+            _isLogVideoSupported.value = FeatureFlags.isLogVideoSupported(chars)
+            _isRawSupported.value = FeatureFlags.isRawCaptureSupported(chars)
+            _isZoomSupported.value = FeatureFlags.isZoomControlSupported(chars)
+            if (_currentMode.value == CameraMode.HIGHRES_50MP && !_is50MpSupported.value) {
+                setMode(CameraMode.PHOTO)
+            }
         }
         cameraEngine.onError = { msg ->
             _captureState.value = CaptureState.Error(msg)
@@ -322,6 +348,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setMode(mode: CameraMode) {
         if (_isRecording.value) return
+        if (mode == CameraMode.HIGHRES_50MP && !_is50MpSupported.value) return
         val prevMode = _currentMode.value
         _currentMode.value = mode
         if (mode != CameraMode.PORTRAIT) {
@@ -468,7 +495,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         characteristics = rawChars,
                         captureResult = result,
                         fileName = fileName,
-                        orientationDegrees = payload.jpegOrientation
+                        orientationDegrees = payload.jpegOrientation,
+                        saveToPicturesRaw = settings.value.saveRawToPicturesRaw &&
+                            FeatureFlags.isRawPicturesFolderSupported()
                     )
                 } else {
                     rawImg?.close()
@@ -511,19 +540,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (currentSettings.shutterSoundEnabled) {
             soundPlayer.playVideoStart()
         }
+        val resolvedProfile = when {
+            _logVideoEnabled.value && _isLogVideoSupported.value -> VideoProfile.LOG
+            currentSettings.videoEncoder == com.hypercam.settings.VideoEncoderOption.AV1 &&
+                _isAv1Supported.value -> VideoProfile.AV1
+            else -> when (currentSettings.videoBitrate) {
+                com.hypercam.settings.VideoBitrateOption.STOCK -> VideoProfile.STOCK
+                com.hypercam.settings.VideoBitrateOption.HIGH -> VideoProfile.HIGH
+                com.hypercam.settings.VideoBitrateOption.ULTRA -> VideoProfile.ULTRA
+            }
+        }
         videoRecorder.startRecording(
             cameraDevice = device,
             previewSurface = surface,
             outputFile = tempFile,
             quality = quality,
             encoderOption = currentSettings.videoEncoder,
+            videoProfile = resolvedProfile,
+            bitrateMultiplier = currentSettings.videoBitrate.multiplier,
             stabilizationEnabled = currentSettings.videoStabilizationEnabled,
             cameraInfo = _currentCameraInfo.value,
             captureConfig = _captureConfig.value,
             audioEnabled = currentSettings.recordAudioEnabled,
             orientationHint = cameraEngine.getJpegOrientation(),
-            logVideoEnabled = _logVideoEnabled.value,
-            physicalCameraIds = if (android.os.Build.VERSION.SDK_INT >= 37) {
+            logVideoEnabled = _logVideoEnabled.value && _isLogVideoSupported.value,
+            physicalCameraIds = if (FeatureFlags.isConcurrentLensWarmingSupported(
+                    physicalCameraCount = cameraEngine.getPhysicalCameraIds().size
+                )
+            ) {
                 cameraEngine.getPhysicalCameraIds()
             } else {
                 emptySet()
@@ -717,9 +761,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleLogVideo() {
+        if (!_isLogVideoSupported.value) return
         val next = !_logVideoEnabled.value
         _logVideoEnabled.value = next
+        _videoProfile.value = if (next) VideoProfile.LOG else VideoProfile.STOCK
         updateSettings { it.copy(logVideoEnabled = next) }
+    }
+
+    fun cycleVideoProfile() {
+        val candidates = VideoProfile.entries.filter { profile ->
+            when (profile) {
+                VideoProfile.AV1 -> _isAv1Supported.value
+                VideoProfile.LOG -> _isLogVideoSupported.value
+                else -> true
+            }
+        }
+        val next = candidates[(candidates.indexOf(_videoProfile.value) + 1) % candidates.size]
+        _videoProfile.value = next
+        if (next == VideoProfile.LOG && !_logVideoEnabled.value) {
+            _logVideoEnabled.value = true
+            updateSettings { it.copy(logVideoEnabled = true) }
+        } else if (next != VideoProfile.LOG && _logVideoEnabled.value) {
+            _logVideoEnabled.value = false
+            updateSettings { it.copy(logVideoEnabled = false) }
+        }
     }
 
     override fun onCleared() {

@@ -24,6 +24,23 @@ import java.util.concurrent.Executors
 import kotlin.math.max
 
 /**
+ * Video recording profiles inspired by Pixel Camera's bitrate/codec tiers + HyperLog.
+ */
+enum class VideoProfile(
+    val label: String,
+    val bitrateMultiplier: Float,
+    val preferStabilization: Boolean,
+    val preferAv1: Boolean,
+    val isLogCurve: Boolean
+) {
+    STOCK("Stock", 1.0f, true, false, false),
+    HIGH("High", 1.35f, true, false, false),
+    ULTRA("Ultra", 1.75f, true, false, false),
+    AV1("AV1", 0.85f, true, true, false),
+    LOG("LOG", 1.35f, true, false, true)
+}
+
+/**
  * Video recording manager backed by [MediaRecorder] and Camera2 TEMPLATE_RECORD.
  */
 class VideoRecorder(private val context: Context) {
@@ -49,6 +66,8 @@ class VideoRecorder(private val context: Context) {
         outputFile: File,
         quality: VideoQuality = VideoQuality.FHD_1080_30,
         encoderOption: VideoEncoderOption = VideoEncoderOption.HEVC,
+        videoProfile: VideoProfile = VideoProfile.STOCK,
+        bitrateMultiplier: Float = 1.0f,
         cameraInfo: CameraInfo? = null,
         audioEnabled: Boolean = true,
         orientationHint: Int = 90,
@@ -56,6 +75,10 @@ class VideoRecorder(private val context: Context) {
     ): Pair<MediaRecorder, Int> {
         release()
         this.outputFile = outputFile
+
+        val effectiveLog = logVideoEnabled || videoProfile.isLogCurve
+        val effectiveAv1 = (videoProfile.preferAv1 || encoderOption == VideoEncoderOption.AV1) &&
+            !effectiveLog && FeatureFlags.isAv1VideoSupported()
 
         val supportedSizes = cameraInfo?.supportedVideoSizes.orEmpty()
         val chosenSize: Size = if (supportedSizes.isEmpty() || supportedSizes.contains(quality.size)) {
@@ -68,7 +91,7 @@ class VideoRecorder(private val context: Context) {
                 ?: Size(1920, 1080)
         }
 
-        fun prepareWith(size: Size, fps: Int, useHevc: Boolean): MediaRecorder {
+        fun prepareWith(size: Size, fps: Int, encoder: Int, outputFormat: Int = MediaRecorder.OutputFormat.MPEG_4): MediaRecorder {
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
             } else {
@@ -82,23 +105,27 @@ class VideoRecorder(private val context: Context) {
                 size.width >= 1920 -> 20_000_000
                 else -> 10_000_000
             }
-            val bitRate = if (logVideoEnabled) (baseBitRate * 1.35f).toInt().coerceAtMost(105_000_000) else baseBitRate
+            val baseMult = maxOf(videoProfile.bitrateMultiplier, bitrateMultiplier)
+            val multiplier = if (effectiveLog) maxOf(baseMult, 1.35f) else baseMult
+            val bitRate = (baseBitRate * multiplier).toInt().coerceAtMost(140_000_000)
+            val targetPath = this.outputFile?.absolutePath ?: outputFile.absolutePath
+            Log.i(TAG, "Preparing video: ${size.width}x${size.height}@${fps}fps encoder=$encoder format=$outputFormat bitRate=$bitRate")
             recorder.apply {
                 if (audioEnabled) {
                     setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
                 }
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setOutputFile(outputFile.absolutePath)
+                setOutputFormat(outputFormat)
+                setOutputFile(targetPath)
                 setVideoEncodingBitRate(bitRate)
                 setVideoFrameRate(fps)
                 setVideoSize(size.width, size.height)
-                setVideoEncoder(
-                    if (useHevc) MediaRecorder.VideoEncoder.HEVC
-                    else MediaRecorder.VideoEncoder.H264
-                )
+                setVideoEncoder(encoder)
                 if (audioEnabled) {
-                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioEncoder(
+                        if (outputFormat == MediaRecorder.OutputFormat.WEBM) MediaRecorder.AudioEncoder.OPUS
+                        else MediaRecorder.AudioEncoder.AAC
+                    )
                     setAudioEncodingBitRate(256_000)
                     setAudioSamplingRate(48_000)
                 }
@@ -108,13 +135,46 @@ class VideoRecorder(private val context: Context) {
             return recorder
         }
 
-        val wantHevc = encoderOption == VideoEncoderOption.HEVC
+        val primaryEncoder = when {
+            effectiveAv1 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                MediaRecorder.VideoEncoder.AV1
+            encoderOption == VideoEncoderOption.HEVC || effectiveAv1 ->
+                MediaRecorder.VideoEncoder.HEVC
+            else ->
+                MediaRecorder.VideoEncoder.H264
+        }
+
         val (recorder, actualFps) = try {
-            prepareWith(chosenSize, quality.fps, wantHevc) to quality.fps
+            prepareWith(chosenSize, quality.fps, primaryEncoder) to quality.fps
         } catch (e: Exception) {
+            if (primaryEncoder == MediaRecorder.VideoEncoder.AV1 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Log.w(TAG, "MPEG_4 + AV1 failed, trying WEBM + AV1", e)
+                val webmFile = File(outputFile.parentFile, outputFile.nameWithoutExtension + ".webm")
+                val prevFile = this.outputFile
+                this.outputFile = webmFile
+                try {
+                    val webmRec = prepareWith(chosenSize, quality.fps, MediaRecorder.VideoEncoder.AV1, MediaRecorder.OutputFormat.WEBM)
+                    mediaRecorder = webmRec
+                    return webmRec to quality.fps
+                } catch (webmErr: Exception) {
+                    Log.w(TAG, "WEBM + AV1 failed, falling back to HEVC", webmErr)
+                    this.outputFile = prevFile
+                }
+            }
+            if (primaryEncoder != MediaRecorder.VideoEncoder.HEVC &&
+                (effectiveAv1 || encoderOption == VideoEncoderOption.HEVC)
+            ) {
+                Log.w(TAG, "Primary encoder failed, falling back to HEVC", e)
+                try {
+                    return prepareWith(chosenSize, quality.fps, MediaRecorder.VideoEncoder.HEVC)
+                        .also { mediaRecorder = it } to quality.fps
+                } catch (_: Exception) {
+                    // Fall through to 30fps H.264 fallback
+                }
+            }
             Log.w(TAG, "Primary video profile (${chosenSize} @ ${quality.fps}fps) failed, falling back to 30fps H264", e)
             val fallbackSize = if (chosenSize.width > 1920 && quality.fps > 30) chosenSize else Size(1920, 1080)
-            prepareWith(fallbackSize, 30, false) to 30
+            prepareWith(fallbackSize, 30, MediaRecorder.VideoEncoder.H264) to 30
         }
 
         mediaRecorder = recorder
@@ -127,6 +187,8 @@ class VideoRecorder(private val context: Context) {
         outputFile: File,
         quality: VideoQuality = VideoQuality.FHD_1080_30,
         encoderOption: VideoEncoderOption = VideoEncoderOption.HEVC,
+        videoProfile: VideoProfile = VideoProfile.STOCK,
+        bitrateMultiplier: Float = 1.0f,
         stabilizationEnabled: Boolean = true,
         cameraInfo: CameraInfo? = null,
         captureConfig: CaptureConfig = CaptureConfig.AUTO,
@@ -138,14 +200,18 @@ class VideoRecorder(private val context: Context) {
         onError: ((String) -> Unit)? = null
     ) {
         try {
+            val effectiveLog = logVideoEnabled || videoProfile.isLogCurve
+            val effectiveStab = stabilizationEnabled && videoProfile.preferStabilization
             val (recorder, fps) = setupMediaRecorder(
                 outputFile = outputFile,
                 quality = quality,
                 encoderOption = encoderOption,
+                videoProfile = videoProfile,
+                bitrateMultiplier = bitrateMultiplier,
                 cameraInfo = cameraInfo,
                 audioEnabled = audioEnabled,
                 orientationHint = orientationHint,
-                logVideoEnabled = logVideoEnabled
+                logVideoEnabled = effectiveLog
             )
             val recorderSurface = recorder.surface
 
@@ -162,13 +228,13 @@ class VideoRecorder(private val context: Context) {
                 set(CaptureRequest.CONTROL_AWB_MODE, captureConfig.whiteBalance.camera2AwbMode)
                 set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, captureConfig.ev)
 
-                if (stabilizationEnabled && cameraInfo?.hasVideoStabilization == true) {
+                if (effectiveStab && cameraInfo?.hasVideoStabilization == true) {
                     set(
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                         CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
                     )
                 }
-                if (stabilizationEnabled && cameraInfo?.hasOpticalStabilization == true) {
+                if (effectiveStab && cameraInfo?.hasOpticalStabilization == true) {
                     set(
                         CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                         CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
@@ -182,7 +248,7 @@ class VideoRecorder(private val context: Context) {
                     set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
                 }
 
-                if (logVideoEnabled) {
+                if (effectiveLog) {
                     // Wide-dynamic-range logarithmic tone curve (HyperLog) + disable artificial oversharpening
                     runCatching {
                         val logPoints = floatArrayOf(

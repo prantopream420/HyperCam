@@ -11,8 +11,9 @@ android {
         applicationId = "com.hypercam"
         minSdk = 28
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.3.1"
+        versionCode = 7
+        versionName = "1.3.2"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -125,4 +126,9 @@ dependencies {
 
     // HEIF / HEIC high-quality image encoding
     implementation("androidx.heifwriter:heifwriter:1.0.0")
+
+    // Unit & Instrumentation Tests
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

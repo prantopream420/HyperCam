@@ -479,8 +479,10 @@ class CameraEngine(private val context: Context) {
                             uBuffer = planes[1].buffer,
                             vBuffer = planes[2].buffer,
                             yStride = planes[0].rowStride,
-                            uvStride = planes[1].rowStride,
-                            uvPixelStride = planes[1].pixelStride,
+                            uStride = planes[1].rowStride,
+                            vStride = planes[2].rowStride,
+                            uPixelStride = planes[1].pixelStride,
+                            vPixelStride = planes[2].pixelStride,
                             width = image.width,
                             height = image.height,
                             outBitmap = bmp
@@ -976,11 +978,22 @@ class CameraEngine(private val context: Context) {
             expectedBurstFrames = if (useBurst) burstFrameCount else 1
 
             val evRange = getCurrentCameraInfo()?.aeCompensationRange
+            val baseExpNs = lastCaptureResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+            val baseIso = lastCaptureResult?.get(CaptureResult.SENSOR_SENSITIVITY)
+            val isHdrBracketing = expectedBurstFrames >= 3 && config.hdrEnabled && !config.isManualExposure
+            val useManualExposureBracket = isHdrBracketing && baseExpNs != null && baseIso != null && baseExpNs > 0L
             val requests = (0 until expectedBurstFrames).map { frameIdx ->
-                val frameConfig = if (expectedBurstFrames >= 3 && config.hdrEnabled && !config.isManualExposure) {
+                val frameConfig = if (useManualExposureBracket) {
+                    val bracketExp = when (frameIdx) {
+                        2 -> (baseExpNs!! * 0.32).toLong().coerceAtLeast(100_000L) // -1.6 EV highlights
+                        3 -> (baseExpNs!! * 2.15).toLong().coerceAtMost(120_000_000L) // +1.1 EV shadows
+                        else -> baseExpNs!!
+                    }
+                    config.copy(iso = baseIso, shutterSpeed = bracketExp)
+                } else if (isHdrBracketing) {
                     val evOffset = when (frameIdx) {
-                        2 -> -4
-                        3 -> 3
+                        2 -> -5
+                        3 -> 4
                         else -> 0
                     }
                     val targetEv = (config.ev + evOffset).let { v ->
@@ -1002,7 +1015,8 @@ class CameraEngine(private val context: Context) {
                         set(CaptureRequest.JPEG_ORIENTATION, pendingJpegOrientation)
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        set(CaptureRequest.CONTROL_ENABLE_ZSL, true)
+                        // Disable ZSL during HDR bracketing so EV offsets actually apply to sensor exposure
+                        set(CaptureRequest.CONTROL_ENABLE_ZSL, !isHdrBracketing)
                     }
                 }.build()
             }
@@ -1229,6 +1243,7 @@ class CameraEngine(private val context: Context) {
             request: CaptureRequest,
             result: TotalCaptureResult
         ) {
+            lastCaptureResult = result
             process(result)
         }
     }

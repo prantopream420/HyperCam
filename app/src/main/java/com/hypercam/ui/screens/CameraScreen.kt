@@ -12,12 +12,17 @@ import android.view.TextureView
 import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -74,7 +79,6 @@ fun CameraScreen(
     val videoQuality by viewModel.videoQuality.collectAsState()
     val previewSize by viewModel.previewSize.collectAsState()
     val sensorOrientation by viewModel.sensorOrientation.collectAsState()
-    val portraitBlurOverlay by viewModel.portraitBlurOverlay.collectAsState()
     val isProcessingPortrait by viewModel.isProcessingPortrait.collectAsState()
     val isRecording by viewModel.isRecording.collectAsState()
     val recordingDurationMs by viewModel.recordingDurationMs.collectAsState()
@@ -89,6 +93,10 @@ fun CameraScreen(
     val isFocusPeakingEnabled by viewModel.isFocusPeakingEnabled.collectAsState()
     val isWatermarkEnabled by viewModel.isWatermarkEnabled.collectAsState()
     val isLogVideoEnabled by viewModel.logVideoEnabled.collectAsState()
+    val isLogSupported by viewModel.isLogVideoSupported.collectAsState()
+    val is50MpSupported by viewModel.is50MpSupported.collectAsState()
+    val isZoomSupported by viewModel.isZoomSupported.collectAsState()
+    val videoProfile by viewModel.videoProfile.collectAsState()
     val lastCapturedUri by viewModel.lastCapturedUri.collectAsState()
     val captureState by viewModel.captureState.collectAsState()
     val currentCameraInfo by viewModel.currentCameraInfo.collectAsState()
@@ -101,6 +109,7 @@ fun CameraScreen(
     val flashTrigger by viewModel.flashOverlayTrigger.collectAsState()
 
     var showFilters by remember { mutableStateOf(false) }
+    var showQuickAccess by remember { mutableStateOf(true) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showGalleryViewer by remember { mutableStateOf(false) }
@@ -211,21 +220,6 @@ fun CameraScreen(
             val paint = if (!useEffect) null
             else Paint().apply { colorFilter = filter }
             tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
-        }
-    }
-
-    // Live human detection & background blur in Portrait mode viewfinder
-    LaunchedEffect(currentMode, textureViewRef) {
-        if (currentMode != CameraMode.PORTRAIT) return@LaunchedEffect
-        while (true) {
-            val tv = textureViewRef
-            if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                val frame = tv.getBitmap(180, 240)
-                if (frame != null) {
-                    viewModel.processPortraitPreviewFrame(frame)
-                }
-            }
-            delay(100L)
         }
     }
 
@@ -348,18 +342,6 @@ fun CameraScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // 1b. Live Portrait Mode Human-Aware Blur Overlay
-            if (currentMode == CameraMode.PORTRAIT) {
-                portraitBlurOverlay?.let { overlayBmp ->
-                    Image(
-                        bitmap = overlayBmp.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-
             // 2. Focus Peaking OpenGL Overlay (Pro mode)
             if (currentMode == CameraMode.PRO && isFocusPeakingEnabled) {
                 val renderer = remember { FocusPeakingRenderer().apply { isEnabled = true } }
@@ -416,6 +398,7 @@ fun CameraScreen(
             isWatermarkEnabled = isWatermarkEnabled,
             isFocusPeakingEnabled = isFocusPeakingEnabled,
             isLogVideoEnabled = isLogVideoEnabled,
+            isLogSupported = isLogSupported,
             currentMode = currentMode,
             onFlashToggle = { viewModel.toggleFlash() },
             onHdrToggle = { viewModel.toggleHdr() },
@@ -490,12 +473,48 @@ fun CameraScreen(
             )
         }
 
-        // Exposure Indicator on right edge
-        ExposureIndicator(
-            ev = manualEv,
+        // HYPERLOG active indicator badge
+        AnimatedVisibility(
+            visible = currentMode == CameraMode.VIDEO && isLogVideoEnabled && isLogSupported,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(200)),
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 12.dp)
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.statusBars))
+                .padding(top = 56.dp)
+        ) {
+            AnimatedContent(
+                targetState = videoProfile.label,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(150)) },
+                label = "hyperlogBadge"
+            ) { profileLabel ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(OverlayDark)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "HYPERLOG · $profileLabel",
+                        color = LeicaAmber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+            }
+        }
+
+        // Left / Right vertical quick-access sliders wired to CameraViewModel
+        QuickAccessSliders(
+            visible = showQuickAccess && !showSettings && !showGalleryViewer,
+            ev = manualEv,
+            zoomLevel = zoomLevel,
+            minZoom = currentCameraInfo?.minZoom ?: 1.0f,
+            maxZoom = currentCameraInfo?.maxZoom ?: 8.0f,
+            zoomSupported = isZoomSupported,
+            onEvChanged = { viewModel.setManualEv(it) },
+            onZoomChanged = { viewModel.setZoom(it, animate = false) }
         )
 
         // 7. Bottom Control Deck
@@ -519,14 +538,16 @@ fun CameraScreen(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ZoomControl(
-                    zoomLevel = zoomLevel,
-                    minZoom = currentCameraInfo?.minZoom ?: 1.0f,
-                    maxZoom = currentCameraInfo?.maxZoom ?: 8.0f,
-                    isRecording = isRecording,
-                    onZoomChanged = { z, animate -> viewModel.setZoom(z, animate) }
-                )
-                Spacer(modifier = Modifier.width(12.dp))
+                if (isZoomSupported) {
+                    ZoomControl(
+                        zoomLevel = zoomLevel,
+                        minZoom = currentCameraInfo?.minZoom ?: 1.0f,
+                        maxZoom = currentCameraInfo?.maxZoom ?: 8.0f,
+                        isRecording = isRecording,
+                        onZoomChanged = { z, animate -> viewModel.setZoom(z, animate) }
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                }
                 IconButton(
                     onClick = { showFilters = !showFilters },
                     modifier = Modifier
@@ -536,11 +557,23 @@ fun CameraScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = "Leica Filters",
+                        contentDescription = "Leica Looks",
                         tint = if (showFilters) LeicaRed else TextPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "QA",
+                    color = if (showQuickAccess) LeicaAmber else TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (showQuickAccess) LeicaAmber.copy(alpha = 0.2f) else HyperCamSurfaceVariant)
+                        .clickable { showQuickAccess = !showQuickAccess }
+                        .padding(horizontal = 8.dp, vertical = 7.dp)
+                )
             }
 
             // Leica Filter Strip
@@ -572,6 +605,7 @@ fun CameraScreen(
             // Mode Carousel
             ModeCarousel(
                 currentMode = currentMode,
+                supports50Mp = is50MpSupported,
                 onModeChanged = { viewModel.setMode(it) }
             )
 
@@ -587,8 +621,7 @@ fun CameraScreen(
             ) {
                 GalleryPreview(
                     lastMediaUri = lastCapturedUri,
-                    galleryOption = settings.defaultGallery,
-                    onClick = { showGalleryViewer = true }
+                    galleryOption = settings.defaultGallery
                 )
 
                 ShutterButton(

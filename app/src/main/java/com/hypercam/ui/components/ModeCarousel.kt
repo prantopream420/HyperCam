@@ -32,18 +32,21 @@ import kotlinx.coroutines.launch
 @Composable
 fun ModeCarousel(
     currentMode: CameraMode,
+    supports50Mp: Boolean = true,
     onModeChanged: (CameraMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val modes = remember {
-        listOf(
-            CameraMode.PRO to "PRO",
-            CameraMode.PHOTO to "PHOTO",
-            CameraMode.PORTRAIT to "PORTRAIT",
-            CameraMode.VIDEO to "VIDEO",
-            CameraMode.NIGHT to "NIGHT",
-            CameraMode.HIGHRES_50MP to "50MP"
-        )
+    val modes = remember(supports50Mp) {
+        buildList {
+            add(CameraMode.PRO to "PRO")
+            add(CameraMode.PHOTO to "PHOTO")
+            add(CameraMode.PORTRAIT to "PORTRAIT")
+            add(CameraMode.VIDEO to "VIDEO")
+            add(CameraMode.NIGHT to "NIGHT")
+            if (supports50Mp) {
+                add(CameraMode.HIGHRES_50MP to "50MP")
+            }
+        }
     }
 
     val listState = rememberLazyListState()

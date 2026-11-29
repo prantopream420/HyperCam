@@ -29,7 +29,14 @@ enum class ColorProfile(val label: String) {
 
 enum class VideoEncoderOption(val label: String) {
     HEVC("H.265 (HEVC)"),
-    H264("H.264 (AVC)")
+    H264("H.264 (AVC)"),
+    AV1("AV1 (Hardware)")
+}
+
+enum class VideoBitrateOption(val label: String, val multiplier: Float) {
+    STOCK("Stock (Standard)", 1.0f),
+    HIGH("High (1.6×)", 1.6f),
+    ULTRA("Ultra (2.4×)", 2.4f)
 }
 
 enum class GalleryAppOption(val label: String, val packageName: String?) {
@@ -43,15 +50,17 @@ data class CameraSettings(
     val jpegQuality: Int = 98,
     val colorProfile: ColorProfile = ColorProfile.DISPLAY_P3,
     val trueHdrEnabled: Boolean = true,
+    val saveRawToPicturesRaw: Boolean = true,
     val frontMirrorEnabled: Boolean = true,
     val watermarkEnabled: Boolean = true,
     val watermarkStyle: WatermarkEngine.Style = WatermarkEngine.Style.LEICA,
     val videoQuality: VideoQuality = VideoQuality.UHD_4K_30,
     val videoEncoder: VideoEncoderOption = VideoEncoderOption.HEVC,
+    val videoBitrate: VideoBitrateOption = VideoBitrateOption.STOCK,
     val videoStabilizationEnabled: Boolean = true,
     val recordAudioEnabled: Boolean = true,
     val logVideoEnabled: Boolean = false,
-    val defaultGallery: GalleryAppOption = GalleryAppOption.SYSTEM_DEFAULT,
+    val defaultGallery: GalleryAppOption = GalleryAppOption.GOOGLE_PHOTOS,
     val shutterSoundEnabled: Boolean = true,
     val gridType: GridType = GridType.NONE
 )
@@ -63,11 +72,13 @@ class SettingsRepository(private val context: Context) {
         val JPEG_QUALITY = intPreferencesKey("jpeg_quality")
         val COLOR_PROFILE = stringPreferencesKey("color_profile")
         val TRUE_HDR = booleanPreferencesKey("true_hdr")
+        val SAVE_RAW_TO_PICTURES_RAW = booleanPreferencesKey("save_raw_to_pictures_raw")
         val FRONT_MIRROR = booleanPreferencesKey("front_mirror")
         val WATERMARK = booleanPreferencesKey("watermark")
         val WATERMARK_STYLE = stringPreferencesKey("watermark_style")
         val VIDEO_QUALITY = stringPreferencesKey("video_quality")
         val VIDEO_ENCODER = stringPreferencesKey("video_encoder")
+        val VIDEO_BITRATE = stringPreferencesKey("video_bitrate")
         val VIDEO_STAB = booleanPreferencesKey("video_stab")
         val RECORD_AUDIO = booleanPreferencesKey("record_audio")
         val LOG_VIDEO = booleanPreferencesKey("log_video")
@@ -84,6 +95,7 @@ class SettingsRepository(private val context: Context) {
             colorProfile = prefs[Keys.COLOR_PROFILE]?.let { runCatching { ColorProfile.valueOf(it) }.getOrNull() }
                 ?: ColorProfile.DISPLAY_P3,
             trueHdrEnabled = prefs[Keys.TRUE_HDR] ?: true,
+            saveRawToPicturesRaw = prefs[Keys.SAVE_RAW_TO_PICTURES_RAW] ?: true,
             frontMirrorEnabled = prefs[Keys.FRONT_MIRROR] ?: true,
             watermarkEnabled = prefs[Keys.WATERMARK] ?: true,
             watermarkStyle = prefs[Keys.WATERMARK_STYLE]?.let { runCatching { WatermarkEngine.Style.valueOf(it) }.getOrNull() }
@@ -92,11 +104,13 @@ class SettingsRepository(private val context: Context) {
                 ?: VideoQuality.UHD_4K_30,
             videoEncoder = prefs[Keys.VIDEO_ENCODER]?.let { runCatching { VideoEncoderOption.valueOf(it) }.getOrNull() }
                 ?: VideoEncoderOption.HEVC,
+            videoBitrate = prefs[Keys.VIDEO_BITRATE]?.let { runCatching { VideoBitrateOption.valueOf(it) }.getOrNull() }
+                ?: VideoBitrateOption.STOCK,
             videoStabilizationEnabled = prefs[Keys.VIDEO_STAB] ?: true,
             recordAudioEnabled = prefs[Keys.RECORD_AUDIO] ?: true,
             logVideoEnabled = prefs[Keys.LOG_VIDEO] ?: false,
             defaultGallery = prefs[Keys.DEFAULT_GALLERY]?.let { runCatching { GalleryAppOption.valueOf(it) }.getOrNull() }
-                ?: GalleryAppOption.SYSTEM_DEFAULT,
+                ?: GalleryAppOption.GOOGLE_PHOTOS,
             shutterSoundEnabled = prefs[Keys.SHUTTER_SOUND] ?: true,
             gridType = prefs[Keys.GRID_TYPE]?.let { runCatching { GridType.valueOf(it) }.getOrNull() }
                 ?: GridType.NONE
@@ -112,6 +126,7 @@ class SettingsRepository(private val context: Context) {
                 colorProfile = prefs[Keys.COLOR_PROFILE]?.let { runCatching { ColorProfile.valueOf(it) }.getOrNull() }
                     ?: ColorProfile.DISPLAY_P3,
                 trueHdrEnabled = prefs[Keys.TRUE_HDR] ?: true,
+                saveRawToPicturesRaw = prefs[Keys.SAVE_RAW_TO_PICTURES_RAW] ?: true,
                 frontMirrorEnabled = prefs[Keys.FRONT_MIRROR] ?: true,
                 watermarkEnabled = prefs[Keys.WATERMARK] ?: true,
                 watermarkStyle = prefs[Keys.WATERMARK_STYLE]?.let { runCatching { WatermarkEngine.Style.valueOf(it) }.getOrNull() }
@@ -120,11 +135,13 @@ class SettingsRepository(private val context: Context) {
                     ?: VideoQuality.UHD_4K_30,
                 videoEncoder = prefs[Keys.VIDEO_ENCODER]?.let { runCatching { VideoEncoderOption.valueOf(it) }.getOrNull() }
                     ?: VideoEncoderOption.HEVC,
+                videoBitrate = prefs[Keys.VIDEO_BITRATE]?.let { runCatching { VideoBitrateOption.valueOf(it) }.getOrNull() }
+                    ?: VideoBitrateOption.STOCK,
                 videoStabilizationEnabled = prefs[Keys.VIDEO_STAB] ?: true,
                 recordAudioEnabled = prefs[Keys.RECORD_AUDIO] ?: true,
                 logVideoEnabled = prefs[Keys.LOG_VIDEO] ?: false,
                 defaultGallery = prefs[Keys.DEFAULT_GALLERY]?.let { runCatching { GalleryAppOption.valueOf(it) }.getOrNull() }
-                    ?: GalleryAppOption.SYSTEM_DEFAULT,
+                    ?: GalleryAppOption.GOOGLE_PHOTOS,
                 shutterSoundEnabled = prefs[Keys.SHUTTER_SOUND] ?: true,
                 gridType = prefs[Keys.GRID_TYPE]?.let { runCatching { GridType.valueOf(it) }.getOrNull() }
                     ?: GridType.NONE
@@ -134,11 +151,13 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.JPEG_QUALITY] = next.jpegQuality
             prefs[Keys.COLOR_PROFILE] = next.colorProfile.name
             prefs[Keys.TRUE_HDR] = next.trueHdrEnabled
+            prefs[Keys.SAVE_RAW_TO_PICTURES_RAW] = next.saveRawToPicturesRaw
             prefs[Keys.FRONT_MIRROR] = next.frontMirrorEnabled
             prefs[Keys.WATERMARK] = next.watermarkEnabled
             prefs[Keys.WATERMARK_STYLE] = next.watermarkStyle.name
             prefs[Keys.VIDEO_QUALITY] = next.videoQuality.name
             prefs[Keys.VIDEO_ENCODER] = next.videoEncoder.name
+            prefs[Keys.VIDEO_BITRATE] = next.videoBitrate.name
             prefs[Keys.VIDEO_STAB] = next.videoStabilizationEnabled
             prefs[Keys.RECORD_AUDIO] = next.recordAudioEnabled
             prefs[Keys.LOG_VIDEO] = next.logVideoEnabled

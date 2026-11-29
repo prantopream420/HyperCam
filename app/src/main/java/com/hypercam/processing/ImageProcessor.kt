@@ -146,13 +146,15 @@ class ImageProcessor(private val context: Context) {
 
         // 2. Vivo X-series / HyperOS Color Science, HDR Tone Mapping & Highlight Roll-off
         val hdrStrength = when {
-            mode == CameraMode.NIGHT -> 0.88f
-            hdrEnabled -> 0.78f
-            else -> 0.34f
+            mode == CameraMode.NIGHT -> 0.90f
+            hdrEnabled -> 0.86f
+            mode == CameraMode.PORTRAIT -> 0.78f
+            else -> 0.42f
         }
         val contrast = when {
-            mode == CameraMode.NIGHT -> 1.10f
-            hdrEnabled -> 1.08f
+            mode == CameraMode.NIGHT -> 1.08f
+            hdrEnabled -> 1.06f
+            mode == CameraMode.PORTRAIT -> 1.05f
             else -> 1.05f
         }
         val saturation = if (aiEnabled) 1.08f else 1.04f
@@ -188,7 +190,8 @@ class ImageProcessor(private val context: Context) {
                 depthMap = depthMap,
                 ambientLightFactor = ambientFactor,
                 aiEnabled = aiEnabled,
-                focusDistance = focusDist
+                focusDistance = focusDist,
+                blurRadius = 0.90f
             )
             if (bokeh !== bitmap) {
                 bitmap.recycle()

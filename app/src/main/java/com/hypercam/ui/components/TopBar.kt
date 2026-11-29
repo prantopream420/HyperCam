@@ -36,6 +36,8 @@ fun TopBar(
     isWatermarkEnabled: Boolean,
     isFocusPeakingEnabled: Boolean,
     isLogVideoEnabled: Boolean = false,
+    isLogSupported: Boolean = true,
+    videoProfile: VideoProfile = VideoProfile.STOCK,
     currentMode: CameraMode,
     onFlashToggle: () -> Unit,
     onHdrToggle: () -> Unit,
@@ -43,6 +45,7 @@ fun TopBar(
     onTimerCycle: () -> Unit,
     onAspectRatioCycle: () -> Unit,
     onVideoQualityCycle: () -> Unit,
+    onVideoProfileCycle: () -> Unit = {},
     onGridCycle: () -> Unit,
     onWatermarkToggle: () -> Unit,
     onFocusPeakingToggle: () -> Unit,
@@ -85,27 +88,30 @@ fun TopBar(
                 Icon(imageVector = icon, contentDescription = "Flash", tint = tint)
             }
 
-            // HDR Pill
-            TopPillButton(
-                label = "HDR",
-                active = isHdrEnabled,
-                onClick = onHdrToggle
-            )
+            // Photo-only HDR & AI pills
+            if (currentMode != CameraMode.VIDEO) {
+                TopPillButton(
+                    label = "HDR",
+                    active = isHdrEnabled,
+                    onClick = onHdrToggle
+                )
 
-            // AI Pill
-            TopPillButton(
-                label = "AI",
-                active = isAiEnabled,
-                onClick = onAiToggle
-            )
+                TopPillButton(
+                    label = "AI",
+                    active = isAiEnabled,
+                    onClick = onAiToggle
+                )
+            }
 
             // Aspect Ratio (Photo) or Video Quality + LOG (Video) Pills
             if (currentMode == CameraMode.VIDEO) {
-                TopPillButton(
-                    label = "LOG",
-                    active = isLogVideoEnabled,
-                    onClick = onLogVideoToggle
-                )
+                if (isLogSupported) {
+                    TopPillButton(
+                        label = "LOG",
+                        active = isLogVideoEnabled,
+                        onClick = onLogVideoToggle
+                    )
+                }
                 TopPillButton(
                     label = videoQuality.label,
                     active = true,
@@ -143,11 +149,13 @@ fun TopBar(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TopPillButton(
-                    label = if (timerDelay == TimerDelay.OFF) "TIMER" else "${timerDelay.seconds}s",
-                    active = timerDelay != TimerDelay.OFF,
-                    onClick = onTimerCycle
-                )
+                if (currentMode != CameraMode.VIDEO) {
+                    TopPillButton(
+                        label = if (timerDelay == TimerDelay.OFF) "TIMER" else "${timerDelay.seconds}s",
+                        active = timerDelay != TimerDelay.OFF,
+                        onClick = onTimerCycle
+                    )
+                }
                 TopPillButton(
                     label = when (gridType) {
                         GridType.NONE -> "GRID OFF"
@@ -158,11 +166,13 @@ fun TopBar(
                     active = gridType != GridType.NONE,
                     onClick = onGridCycle
                 )
-                TopPillButton(
-                    label = "LEICA WM",
-                    active = isWatermarkEnabled,
-                    onClick = onWatermarkToggle
-                )
+                if (currentMode != CameraMode.VIDEO) {
+                    TopPillButton(
+                        label = "LEICA WM",
+                        active = isWatermarkEnabled,
+                        onClick = onWatermarkToggle
+                    )
+                }
                 if (currentMode == CameraMode.PRO) {
                     TopPillButton(
                         label = "PEAK",

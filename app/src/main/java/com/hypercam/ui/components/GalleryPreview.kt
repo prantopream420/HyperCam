@@ -54,11 +54,12 @@ fun GalleryPreview(
                         ?: if (lastMediaUri.toString().contains("video")) "video/*" else "image/*"
                     Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(lastMediaUri, mime)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                 } else {
                     Intent(Intent.ACTION_VIEW).apply {
                         type = "image/*"
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                 }
                 when (galleryOption) {
@@ -67,16 +68,33 @@ fun GalleryPreview(
                         val launched = runCatching { context.startActivity(baseIntent) }.isSuccess
                         if (!launched) {
                             baseIntent.setPackage(null)
-                            runCatching { context.startActivity(baseIntent) }
+                            runCatching { context.startActivity(baseIntent) }.onFailure {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(baseIntent, "Open with")
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
                         }
                     }
                     GalleryAppOption.ASK_EVERY_TIME -> {
                         runCatching {
-                            context.startActivity(Intent.createChooser(baseIntent, "Open with"))
+                            context.startActivity(
+                                Intent.createChooser(baseIntent, "Open with")
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
                         }
                     }
                     GalleryAppOption.SYSTEM_DEFAULT -> {
-                        runCatching { context.startActivity(baseIntent) }
+                        runCatching { context.startActivity(baseIntent) }.onFailure {
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(baseIntent, "Open with")
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
                     }
                 }
             },

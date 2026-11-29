@@ -40,6 +40,8 @@ void applyToneMapping(ImageBuffer& img, const ProcessingParams& params);
 
 void applyNoiseReduction(ImageBuffer& img, float strength);
 
+void denoiseYCbCr(ImageBuffer& img, float lumaStrength, float chromaStrength);
+
 void applySharpen(ImageBuffer& img, float strength);
 
 void applyVignette(ImageBuffer& img, float strength);
@@ -52,7 +54,8 @@ void computeEdgeMap(const ImageBuffer& img, ImageBuffer& edges, float threshold)
 
 void yuv420ToRgba(
     const uint8_t* yData, const uint8_t* uData, const uint8_t* vData,
-    int yStride, int uvStride, int uvPixelStride,
+    int yStride, int uStride, int vStride,
+    int uPixelStride, int vPixelStride,
     int width, int height,
     ImageBuffer& outRgba
 );

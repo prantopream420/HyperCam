@@ -49,7 +49,7 @@ object ZoomMath {
         val z0 = startZoom.coerceAtLeast(0.1f)
         val z1 = targetZoom.coerceAtLeast(0.1f)
         val logSpan = abs(ln(z1 / z0))
-        return (220f + logSpan * 85f).toLong().coerceIn(200L, 460L)
+        return (220f + logSpan * 85f).toLong().coerceIn(220L, 460L)
     }
 
     /**

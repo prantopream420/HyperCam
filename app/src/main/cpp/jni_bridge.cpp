@@ -96,6 +96,32 @@ Java_com_hypercam_processing_NativeProcessor_nativeApplyLut(
     LOGI("nativeApplyLut complete");
 }
 
+// ---- nativeDenoise -------------------------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeDenoise(
+        JNIEnv* env, jobject /*thiz*/,
+        jobject bitmap, jfloat strength) {
+    LOGI("nativeDenoise: strength=%.2f", strength);
+    hypercam::ImageBuffer buf{};
+    if (!lockBitmap(env, bitmap, buf)) return;
+    hypercam::applyNoiseReduction(buf, strength);
+    unlockBitmap(env, bitmap);
+    LOGI("nativeDenoise complete");
+}
+
+// ---- nativeDenoiseYCbCr --------------------------------------------------
+JNIEXPORT void JNICALL
+Java_com_hypercam_processing_NativeProcessor_nativeDenoiseYCbCr(
+        JNIEnv* env, jobject /*thiz*/,
+        jobject bitmap, jfloat lumaStrength, jfloat chromaStrength) {
+    LOGI("nativeDenoiseYCbCr: luma=%.2f, chroma=%.2f", lumaStrength, chromaStrength);
+    hypercam::ImageBuffer buf{};
+    if (!lockBitmap(env, bitmap, buf)) return;
+    hypercam::denoiseYCbCr(buf, lumaStrength, chromaStrength);
+    unlockBitmap(env, bitmap);
+    LOGI("nativeDenoiseYCbCr complete");
+}
+
 // ---- nativeProcessImage ---------------------------------------------------
 JNIEXPORT void JNICALL
 Java_com_hypercam_processing_NativeProcessor_nativeProcessImage(
@@ -243,13 +269,15 @@ JNIEXPORT void JNICALL
 Java_com_hypercam_processing_NativeProcessor_nativeYuv420ToRgba(
         JNIEnv* env, jobject /*thiz*/,
         jobject yBuffer, jobject uBuffer, jobject vBuffer,
-        jint yStride, jint uvStride, jint uvPixelStride,
+        jint yOffset, jint uOffset, jint vOffset,
+        jint yStride, jint uStride, jint vStride,
+        jint uPixelStride, jint vPixelStride,
         jint width, jint height, jobject outBitmap) {
 
-    const auto* yData = static_cast<const uint8_t*>(env->GetDirectBufferAddress(yBuffer));
-    const auto* uData = static_cast<const uint8_t*>(env->GetDirectBufferAddress(uBuffer));
-    const auto* vData = static_cast<const uint8_t*>(env->GetDirectBufferAddress(vBuffer));
-    if (!yData || !uData || !vData) {
+    const auto* yBase = static_cast<const uint8_t*>(env->GetDirectBufferAddress(yBuffer));
+    const auto* uBase = static_cast<const uint8_t*>(env->GetDirectBufferAddress(uBuffer));
+    const auto* vBase = static_cast<const uint8_t*>(env->GetDirectBufferAddress(vBuffer));
+    if (!yBase || !uBase || !vBase) {
         LOGE("nativeYuv420ToRgba: non-direct ByteBuffer passed");
         return;
     }
@@ -258,8 +286,9 @@ Java_com_hypercam_processing_NativeProcessor_nativeYuv420ToRgba(
     if (!lockBitmap(env, outBitmap, outBuf)) return;
 
     hypercam::yuv420ToRgba(
-        yData, uData, vData,
-        static_cast<int>(yStride), static_cast<int>(uvStride), static_cast<int>(uvPixelStride),
+        yBase + yOffset, uBase + uOffset, vBase + vOffset,
+        static_cast<int>(yStride), static_cast<int>(uStride), static_cast<int>(vStride),
+        static_cast<int>(uPixelStride), static_cast<int>(vPixelStride),
         static_cast<int>(width), static_cast<int>(height),
         outBuf
     );

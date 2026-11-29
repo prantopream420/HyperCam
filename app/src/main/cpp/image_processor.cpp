@@ -461,7 +461,8 @@ void computeEdgeMap(const ImageBuffer& img, ImageBuffer& edges,
 
 void yuv420ToRgba(
     const uint8_t* yData, const uint8_t* uData, const uint8_t* vData,
-    int yStride, int uvStride, int uvPixelStride,
+    int yStride, int uStride, int vStride,
+    int uPixelStride, int vPixelStride,
     int width, int height,
     ImageBuffer& outRgba
 ) {
@@ -472,15 +473,15 @@ void yuv420ToRgba(
     for (int y = 0; y < h; ++y) {
         const uint8_t* yRow = yData + y * yStride;
         const int uvY = y >> 1;
-        const uint8_t* uRow = uData + uvY * uvStride;
-        const uint8_t* vRow = vData + uvY * uvStride;
+        const uint8_t* uRow = uData + uvY * uStride;
+        const uint8_t* vRow = vData + uvY * vStride;
         uint8_t* dstRow = outRgba.data + y * outRgba.stride;
 
         for (int x = 0; x < w; ++x) {
-            const int uvX = (x >> 1) * uvPixelStride;
+            const int halfX = x >> 1;
             const float yVal = static_cast<float>(yRow[x]);
-            const float uVal = static_cast<float>(uRow[uvX]) - 128.0f;
-            const float vVal = static_cast<float>(vRow[uvX]) - 128.0f;
+            const float uVal = static_cast<float>(uRow[halfX * uPixelStride]) - 128.0f;
+            const float vVal = static_cast<float>(vRow[halfX * vPixelStride]) - 128.0f;
 
             const float r = yVal + 1.402f * vVal;
             const float g = yVal - 0.344136f * uVal - 0.714136f * vVal;
@@ -560,13 +561,41 @@ void temporalSpatialDenoise(
                 float y0 = 0.299f * r0 + 0.587f * g0 + 0.114f * b0;
 
                 if (isHdrBracketed) {
-                    // Exposure-fusion weight for reference frame (Gaussian well-exposedness around 128)
-                    float d0 = (y0 - 128.0f) / 72.0f;
-                    float w0 = std::exp(-0.5f * d0 * d0) + 0.15f;
+                    // Mertens exposure-fusion weight (contrast * saturation * well-exposedness) + ghost rejection
+                    auto computeMertensWeight = [&](const uint8_t* rowPtr, const uint8_t* pxPtr,
+                                                    int pxX, int pxY, int frameStride,
+                                                    float r, float g, float b, float lum) -> float {
+                        // 1. Well-exposedness: Gaussian centered at 0.5 (128)
+                        float normY = lum / 255.0f;
+                        float d = (normY - 0.5f) / 0.28f;
+                        float wellExposed = std::exp(-0.5f * d * d) + 0.05f;
+
+                        // 2. Saturation: channel spread
+                        float maxC = std::max(r, std::max(g, b));
+                        float minC = std::min(r, std::min(g, b));
+                        float sat = (maxC - minC) / 255.0f + 0.08f;
+
+                        // 3. Contrast: 4-neighbor Laplacian magnitude on luma
+                        int xm = std::max(pxX - 1, 0);
+                        int xp = std::min(pxX + 1, w - 1);
+                        int ym = std::max(pxY - 1, 0);
+                        int yp = std::min(pxY + 1, h - 1);
+                        auto lumAt = [&](int lx, int ly) -> float {
+                            const uint8_t* p = (ly == pxY ? rowPtr : (rowPtr + (ly - pxY) * frameStride)) + lx * 4;
+                            return 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+                        };
+                        float lap = std::abs(4.0f * lum - lumAt(xm, pxY) - lumAt(xp, pxY) - lumAt(pxX, ym) - lumAt(pxX, yp));
+                        float contrast = clampf(lap / 128.0f, 0.0f, 1.0f) + 0.10f;
+
+                        return wellExposed * std::pow(sat, 0.35f) * std::pow(contrast, 0.45f);
+                    };
+
+                    float w0 = computeMertensWeight(refRow, rPx, x, y, frames[0].stride, r0, g0, b0, y0) + 0.12f;
                     float sumR = r0 * w0, sumG = g0 * w0, sumB = b0 * w0, wSum = w0;
 
                     for (int k = 1; k < count; ++k) {
-                        const uint8_t* kPx = frames[k].data + y * frames[k].stride + x * 4;
+                        const uint8_t* kRow = frames[k].data + y * frames[k].stride;
+                        const uint8_t* kPx = kRow + x * 4;
                         float rk = from_u8(kPx[0]);
                         float gk = from_u8(kPx[1]);
                         float bk = from_u8(kPx[2]);
@@ -577,17 +606,16 @@ void temporalSpatialDenoise(
                         float normDiff = std::abs(yk * expScale - y0);
                         float ghostW = 1.0f / (1.0f + normDiff * normDiff * (1.0f / (42.0f * 42.0f)));
 
-                        float dk = (yk - 128.0f) / 72.0f;
-                        float wellExpW = std::exp(-0.5f * dk * dk) + 0.08f;
+                        float mertensW = computeMertensWeight(kRow, kPx, x, y, frames[k].stride, rk, gk, bk, yk);
 
                         // Boost underexposed frame in bright highlights and overexposed frame in deep shadows
                         if (meanLum[k] < meanLum[0] - 8.0f && y0 > 185.0f) {
-                            wellExpW *= 2.2f;
+                            mertensW *= 2.2f;
                         } else if (meanLum[k] > meanLum[0] + 8.0f && y0 < 68.0f) {
-                            wellExpW *= 1.85f;
+                            mertensW *= 1.85f;
                         }
 
-                        float wt = wellExpW * ghostW;
+                        float wt = mertensW * ghostW;
                         sumR += rk * wt;
                         sumG += gk * wt;
                         sumB += bk * wt;
@@ -625,9 +653,21 @@ void temporalSpatialDenoise(
     // Skip heavy spatial pass on ultra-high-res (>20MP) or near-zero NR settings
     if ((lumaStrength <= 0.06f && chromaStrength <= 0.08f) || nPx > 20000000) return;
 
-    // 2. Separated YCbCr spatial denoising:
-    //    - Wide 5x5-span edge-aware Chroma filter (eliminates indoor/low-light color blotches)
-    //    - Edge-preserving 3x3 Luma bilateral filter (smooths grain while keeping edges crisp)
+    denoiseYCbCr(output, lumaStrength, chromaStrength);
+}
+
+void denoiseYCbCr(ImageBuffer& output, float lumaStrength, float chromaStrength) {
+    if (!output.data || output.width <= 0 || output.height <= 0) return;
+    if (lumaStrength <= 0.0f && chromaStrength <= 0.0f) return;
+
+    const int w = output.width;
+    const int h = output.height;
+    const size_t nPx = static_cast<size_t>(w) * h;
+    if (nPx > 20000000) return;
+
+    // Separated YCbCr spatial denoising:
+    //  - Wide 5x5-span edge-aware Chroma filter (guided by luma edge similarity)
+    //  - Edge-preserving 3x3 Luma bilateral filter (spatial + range Gaussian)
     std::vector<uint8_t> yPlane(nPx);
     std::vector<uint8_t> cbPlane(nPx);
     std::vector<uint8_t> crPlane(nPx);
@@ -644,8 +684,8 @@ void temporalSpatialDenoise(
         }
     }
 
-    const float sigmaY = 7.0f + clampf(lumaStrength, 0.0f, 1.0f) * 26.0f;
-    const float sigmaC = 14.0f + clampf(chromaStrength, 0.0f, 1.0f) * 38.0f;
+    const float sigmaY = 8.0f + clampf(lumaStrength, 0.0f, 1.0f) * 28.0f;
+    const float sigmaC = 18.0f + clampf(chromaStrength, 0.0f, 1.0f) * 44.0f;
     const float invSigmaY2 = -0.5f / (sigmaY * sigmaY);
     const float invSigmaC2 = -0.5f / (sigmaC * sigmaC);
 
@@ -656,10 +696,21 @@ void temporalSpatialDenoise(
         chromaLut[d] = std::exp(static_cast<float>(d * d) * invSigmaC2);
     }
 
-    static constexpr int kChromaOffsets[9][2] = {
-        {-2, -2}, {0, -2}, {2, -2},
-        {-2,  0}, {0,  0}, {2,  0},
-        {-2,  2}, {0,  2}, {2,  2}
+    // 5x5 spatial Gaussian weights for luma bilateral
+    float spatialY[5][5];
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            spatialY[dy + 2][dx + 2] = std::exp(-(dx * dx + dy * dy) / (2.0f * 1.4f * 1.4f));
+        }
+    }
+
+    // 7x7-span 25-tap luma-guided chroma offsets to eliminate color blotches cleanly
+    static constexpr int kChromaOffsets[25][2] = {
+        {-3, -3}, {-1, -3}, {0, -3}, {1, -3}, {3, -3},
+        {-3, -1}, {-1, -1}, {0, -1}, {1, -1}, {3, -1},
+        {-3,  0}, {-1,  0}, {0,  0}, {1,  0}, {3,  0},
+        {-3,  1}, {-1,  1}, {0,  1}, {1,  1}, {3,  1},
+        {-3,  3}, {-1,  3}, {0,  3}, {1,  3}, {3,  3}
     };
 
     for (int y = 0; y < h; ++y) {
@@ -668,24 +719,24 @@ void temporalSpatialDenoise(
             const size_t cIdx = static_cast<size_t>(y) * w + x;
             const int cY = yPlane[cIdx];
 
-            // 3x3 edge-preserving Luma bilateral
+            // 5x5 edge-preserving Luma bilateral (spatial + range)
             float sumY = 0.0f, wSumY = 0.0f;
-            for (int dy = -1; dy <= 1; ++dy) {
+            for (int dy = -2; dy <= 2; ++dy) {
                 int ny = std::min(std::max(y + dy, 0), h - 1);
                 size_t rowOff = static_cast<size_t>(ny) * w;
-                for (int dx = -1; dx <= 1; ++dx) {
+                for (int dx = -2; dx <= 2; ++dx) {
                     int nx = std::min(std::max(x + dx, 0), w - 1);
                     int nY = yPlane[rowOff + nx];
-                    float wt = lumaLut[std::abs(nY - cY)];
+                    float wt = spatialY[dy + 2][dx + 2] * lumaLut[std::abs(nY - cY)];
                     sumY += nY * wt;
                     wSumY += wt;
                 }
             }
             float outY = sumY / wSumY;
 
-            // Wide 5x5-span edge-aware Chroma bilateral (guided by luma edge similarity)
+            // Wide 7x7-span luma-guided Chroma bilateral
             float sumCb = 0.0f, sumCr = 0.0f, wSumC = 0.0f;
-            for (int t = 0; t < 9; ++t) {
+            for (int t = 0; t < 25; ++t) {
                 int nx = std::min(std::max(x + kChromaOffsets[t][0], 0), w - 1);
                 int ny = std::min(std::max(y + kChromaOffsets[t][1], 0), h - 1);
                 size_t nIdx = static_cast<size_t>(ny) * w + nx;
@@ -727,8 +778,8 @@ void applyHyperOsToneAndColor(
         origCopy.assign(img.data, img.data + bufSize);
     }
 
-    const float highlightShoulder = 0.74f;
-    const float rollGain = 0.65f + clampf(hdrStrength, 0.0f, 1.0f) * 0.9f;
+    const float highlightShoulder = 0.68f;
+    const float rollGain = 0.80f + clampf(hdrStrength, 0.0f, 1.0f) * 1.15f;
 
     for (int y = 0; y < h; ++y) {
         uint8_t* row = img.data + y * img.stride;
@@ -759,10 +810,10 @@ void applyHyperOsToneAndColor(
                 float rawDG = g - blurG;
                 float rawDB = b - blurB;
                 float edgeMag = (std::abs(rawDR) + std::abs(rawDG) + std::abs(rawDB)) * 0.3333f;
-                float coringGate = (edgeMag > 0.012f) ? 1.0f : (edgeMag / 0.012f) * (edgeMag / 0.012f);
-                float dR = clampf(rawDR * coringGate * clarity * 1.35f, -0.055f, 0.055f);
-                float dG = clampf(rawDG * coringGate * clarity * 1.35f, -0.055f, 0.055f);
-                float dB = clampf(rawDB * coringGate * clarity * 1.35f, -0.055f, 0.055f);
+                float coringGate = clampf((edgeMag - 0.020f) / 0.035f, 0.0f, 1.0f);
+                float dR = clampf(rawDR * coringGate * clarity * 1.25f, -0.045f, 0.045f);
+                float dG = clampf(rawDG * coringGate * clarity * 1.25f, -0.045f, 0.045f);
+                float dB = clampf(rawDB * coringGate * clarity * 1.25f, -0.045f, 0.045f);
                 r = clampf(r + dR, 0.0f, 1.0f);
                 g = clampf(g + dG, 0.0f, 1.0f);
                 b = clampf(b + dB, 0.0f, 1.0f);
@@ -773,12 +824,12 @@ void applyHyperOsToneAndColor(
             // HyperOS HDR shadow lift + filmic highlight shoulder roll-off
             float targetLum = lum;
             if (hdrStrength > 0.0f) {
-                float shadowLift = hdrStrength * 0.13f * std::pow(1.0f - lum, 2.5f);
+                float shadowLift = hdrStrength * 0.20f * std::pow(1.0f - lum, 2.3f);
                 targetLum = clampf(targetLum + shadowLift, 0.0f, 1.0f);
             }
             if (targetLum > highlightShoulder) {
                 float excess = targetLum - highlightShoulder;
-                targetLum = highlightShoulder + excess / (1.0f + rollGain * excess * 2.4f);
+                targetLum = highlightShoulder + excess / (1.0f + rollGain * excess * 2.6f);
             }
             // S-curve contrast around 0.5
             if (contrast != 1.0f) {
@@ -790,10 +841,11 @@ void applyHyperOsToneAndColor(
             g = clampf(g * lumScale, 0.0f, 1.0f);
             b = clampf(b * lumScale, 0.0f, 1.0f);
 
-            // HyperOS rich color saturation with natural skin-tone protection
+            // HyperOS rich color saturation with natural skin-tone & deep-shadow chroma protection
             float newLum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
             float isSkin = (r > g && g > b && (r - g) > 0.04f && (r - b) < 0.45f) ? 0.45f : 1.0f;
-            float effSat = 1.0f + (saturation - 1.0f) * isSkin;
+            float shadowChromaGate = clampf(newLum / 0.12f, 0.45f, 1.0f);
+            float effSat = (1.0f + (saturation - 1.0f) * isSkin) * shadowChromaGate;
             r = clampf(newLum + effSat * (r - newLum), 0.0f, 1.0f);
             g = clampf(newLum + effSat * (g - newLum), 0.0f, 1.0f);
             b = clampf(newLum + effSat * (b - newLum), 0.0f, 1.0f);

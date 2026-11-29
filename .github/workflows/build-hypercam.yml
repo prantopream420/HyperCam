@@ -1,0 +1,64 @@
+name: Build HyperCam
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build & Verify (${{ matrix.api-label }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api-label: api35-target
+            java-version: '21'
+          - api-label: api37-compile
+            java-version: '21'
+
+    steps:
+      - name: Checkout HyperCam
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ matrix.java-version }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ matrix.java-version }}
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Debug APK & AndroidTest APK (arm64-v8a, armeabi-v7a, x86_64)
+        run: ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest --no-daemon
+
+      - name: Verify APK and Native Libraries
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          test -n "$APK_PATH" && test -f "$APK_PATH"
+          echo "Verified APK: $APK_PATH"
+          unzip -l "$APK_PATH" | grep -E "lib/(arm64-v8a|armeabi-v7a|x86_64)/libhypercam-native\.so"
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hypercam-debug-${{ matrix.api-label }}
+          path: app/build/outputs/apk/debug/*.apk
