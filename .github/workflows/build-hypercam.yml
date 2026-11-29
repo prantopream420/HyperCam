@@ -22,12 +22,15 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      # GitHub-hosted ubuntu-latest already ships Android SDK 35 + NDK + CMake.
-      # We only need to accept licences — no sdkmanager package installs needed.
-      - name: Accept Android SDK licences
+      # API 37 is a preview platform; it lives in channel 3 (canary) on the runner.
+      # We accept licences first, then install the preview platform + required build-tools.
+      - name: Install Android SDK platform 37 (preview channel)
         run: |
-          yes | $ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
-          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          # Accept all licences non-interactively
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          # Install API 37 from the canary/preview channel (channel=3)
+          "$SDKMANAGER" --channel=3 "platforms;android-37" "build-tools;35.0.0"
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -43,7 +46,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Debug APK & Unit Tests
-        run: ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest --no-daemon --stacktrace
+        run: ./gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest --no-daemon
 
       - name: Verify APK exists
         run: |
