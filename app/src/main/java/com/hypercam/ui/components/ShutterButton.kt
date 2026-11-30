@@ -33,6 +33,7 @@ fun ShutterButton(
     isRecording: Boolean,
     onClick: () -> Unit,
     onLongPress: (() -> Unit)? = null,
+    isProcessing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var isPressed by remember { mutableStateOf(false) }
@@ -77,6 +78,18 @@ fun ShutterButton(
         label = "ringColor"
     )
 
+    // Circular processing animation: rotates a sweep arc around the shutter.
+    val transition = rememberInfiniteTransition(label = "shutterProcessing")
+    val sweepAngle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sweepAngle"
+    )
+
     Box(
         modifier = modifier
             .size(78.dp)
@@ -104,6 +117,19 @@ fun ShutterButton(
                 radius = outerRadius,
                 style = Stroke(width = strokeWidth)
             )
+
+            // Processing sweep arc
+            if (isProcessing) {
+                drawArc(
+                    color = LeicaRed,
+                    startAngle = sweepAngle,
+                    sweepAngle = 100f,
+                    useCenter = false,
+                    topLeft = Offset(strokeWidth / 2, strokeWidth / 2),
+                    size = Size(size.minDimension - strokeWidth, size.minDimension - strokeWidth),
+                    style = Stroke(width = strokeWidth)
+                )
+            }
 
             // Inner shutter / record shape
             val innerSize = size.minDimension * coreSizeFraction

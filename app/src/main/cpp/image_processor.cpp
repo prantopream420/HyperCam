@@ -1230,11 +1230,13 @@ void applyHighlightRecoveryTone(
                 float excess = targetLum - hlShoulder;
                 targetLum = hlShoulder + excess / (1.0f + rollGain * excess * 2.6f);
             }
-            // Gentle midtone contrast S-curve; deep shadows untouched.
+            // Gentle midtone contrast S-curve around 0.5; deep shadows untouched.
             if (contrast != 1.0f) {
-                float mid = smoothstepf(0.0f, 1.0f, targetLum);
-                targetLum = clampf(targetLum + (mid - 0.5f) * (contrast - 1.0f) * 0.35f, 0.0f, 1.0f);
+                float diff = targetLum - 0.5f;
+                targetLum = clampf(targetLum + diff * (contrast - 1.0f) * 0.25f, 0.0f, 1.0f);
             }
+            // Preserve shadows: never lift below 0.15 luminance.
+            if (targetLum < 0.15f) targetLum = lum;
 
             float lumScale = (lum > 0.001f) ? (targetLum / lum) : 1.0f;
             r = clampf(r * lumScale, 0.0f, 1.0f);

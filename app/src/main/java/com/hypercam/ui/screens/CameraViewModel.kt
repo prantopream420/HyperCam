@@ -310,6 +310,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun cycleBackLens() {
+        if (_isRecording.value) return
+        _zoomLevel.value = 1.0f
+        _captureConfig.value = _captureConfig.value.copy(zoomRatio = 1.0f)
+        cameraEngine.cycleBackLens(
+            targetSize = selectBestOutputSize(),
+            previewAspectRatio = currentPreviewRatio()
+        )
+    }
+
     private fun syncCapturePipelineOptions() {
         val mode = _currentMode.value
         val raw = settings.value.imageFormat == ImageOutputFormat.JPEG_RAW

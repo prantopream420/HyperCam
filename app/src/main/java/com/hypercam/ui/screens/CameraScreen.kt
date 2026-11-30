@@ -326,15 +326,16 @@ fun CameraScreen(
                             }
 
                             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                                val key = "${this@apply.width}:${this@apply.height}:${latestPreviewSize.width}x${latestPreviewSize.height}:$latestSensorOrientation:$latestIsRecording"
-                                if (key != lastTransformKey) {
-                                    applyPreviewTransform(
-                                        textureView = this@apply,
-                                        previewSize = latestPreviewSize,
-                                        sensorOrientation = latestSensorOrientation
-                                    )
-                                    lastTransformKey = key
-                                }
+                                // Always re-apply the aspect-preserving transform on
+                                // every frame update. The TextureView size may be
+                                // unchanged after returning from the gallery viewer,
+                                // so a key-based guard would leave a stale transform
+                                // and the preview would appear stretched.
+                                applyPreviewTransform(
+                                    textureView = this@apply,
+                                    previewSize = latestPreviewSize,
+                                    sensorOrientation = latestSensorOrientation
+                                )
                             }
                         }
                     }
@@ -627,11 +628,22 @@ fun CameraScreen(
                 ShutterButton(
                     mode = currentMode,
                     isRecording = isRecording,
-                    onClick = { viewModel.onShutterClicked() }
+                    onClick = { viewModel.onShutterClicked() },
+                    isProcessing = captureState is CameraViewModel.CaptureState.Capturing || captureState is CameraViewModel.CaptureState.Processing
                 )
 
                 IconButton(
-                    onClick = { viewModel.switchCamera() },
+                    onClick = {
+                        // On devices with multiple back cameras (Samsung ultra-wide,
+                        // telephoto, etc.), cycle through physical back lenses first;
+                        // fall back to front/back switch when only one back camera.
+                        val info = currentCameraInfo
+                        if (info != null && info.isBackCamera) {
+                            viewModel.cycleBackLens()
+                        } else {
+                            viewModel.switchCamera()
+                        }
+                    },
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)

@@ -671,6 +671,23 @@ class CameraEngine(private val context: Context) {
         openCamera(nextCam.cameraId, st, targetSize, previewAspectRatio)
     }
 
+    /**
+     * Cycle to the next physical back camera (ultra-wide → wide → telephoto → macro).
+     * On Samsung devices, the ultra-wide lens is a separate camera ID that is not
+     * reachable via CONTROL_ZOOM_RATIO alone; this method selects it explicitly.
+     */
+    fun cycleBackLens(targetSize: Size? = null, previewAspectRatio: Float = targetPreviewAspectRatio) {
+        val st = previewSurfaceTexture ?: return
+        val backCams = availableCameras.filter { it.isBackCamera }
+        if (backCams.size <= 1) return
+        val currentId = currentCameraId
+        val currentIndex = backCams.indexOfFirst { it.cameraId == currentId }
+        val nextIndex = (currentIndex + 1) % backCams.size
+        val nextCam = backCams[nextIndex]
+        closeCamera()
+        openCamera(nextCam.cameraId, st, targetSize, previewAspectRatio)
+    }
+
     fun reconfigureSession(previewAspectRatio: Float, targetStillSize: Size? = null) {
         targetPreviewAspectRatio = previewAspectRatio
         if (cameraDevice == null) return
@@ -779,7 +796,9 @@ class CameraEngine(private val context: Context) {
 
     fun setHdrEnabled(enabled: Boolean) {
         currentConfig = currentConfig.copy(hdrEnabled = enabled)
-        startPreview()
+        // Don't restart preview here — the capture path reads hdrEnabled from
+        // the config passed to capturePhoto(). Restarting the preview on every
+        // HDR toggle causes a visible flash and can drop the config.
     }
 
     fun setFlash(mode: FlashMode) {
