@@ -54,6 +54,7 @@ class ImageProcessor(private val context: Context) {
         colorProfile: ColorProfile = ColorProfile.DISPLAY_P3,
         watermarkEnabled: Boolean = true,
         watermarkStyle: WatermarkEngine.Style = WatermarkEngine.Style.LEICA,
+        watermarkCustomText: String = "",
         exifSummary: Map<String, String>? = null
     ): Bitmap = processPhotoPayload(
         primaryBitmap = null,
@@ -94,6 +95,7 @@ class ImageProcessor(private val context: Context) {
         colorProfile: ColorProfile = ColorProfile.DISPLAY_P3,
         watermarkEnabled: Boolean = true,
         watermarkStyle: WatermarkEngine.Style = WatermarkEngine.Style.LEICA,
+        watermarkCustomText: String = "",
         exifSummary: Map<String, String>? = null
     ): Bitmap = withContext(Dispatchers.Default) {
         val mirror = isFrontCamera && mirrorFront
@@ -221,7 +223,11 @@ class ImageProcessor(private val context: Context) {
         if (watermarkEnabled) {
             val watermarked = watermarkEngine.applyWatermark(
                 bitmap,
-                WatermarkEngine.WatermarkConfig(enabled = true, style = watermarkStyle),
+                WatermarkEngine.WatermarkConfig(
+                    enabled = true,
+                    style = watermarkStyle,
+                    customText = watermarkCustomText
+                ),
                 exifSummary
             )
             if (watermarked !== bitmap) {

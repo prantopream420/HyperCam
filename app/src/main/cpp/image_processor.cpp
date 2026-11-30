@@ -1204,7 +1204,7 @@ void applyHighlightRecoveryTone(
     if (!img.data) return;
     const int w = img.width;
     const int h = img.height;
-    const float hlShoulder = 0.72f;
+    const float hlShoulder = 0.68f;
     const float rollGain = 0.80f + clampf(hdrStrength, 0.0f, 1.0f) * 1.10f;
 
     for (int y = 0; y < h; ++y) {
@@ -1224,19 +1224,19 @@ void applyHighlightRecoveryTone(
 
             float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
 
-            // Filmic highlight shoulder roll-off (no global brightening).
+            // Filmic highlight shoulder roll-off — compress highlights, never brighten.
             float targetLum = lum;
             if (targetLum > hlShoulder) {
                 float excess = targetLum - hlShoulder;
-                targetLum = hlShoulder + excess / (1.0f + rollGain * excess * 2.6f);
+                targetLum = hlShoulder + excess / (1.0f + rollGain * excess * 3.0f);
             }
-            // Gentle midtone contrast S-curve around 0.5; deep shadows untouched.
-            if (contrast != 1.0f) {
+            // Very gentle midtone contrast — do NOT lift shadows.
+            if (contrast != 1.0f && targetLum > 0.2f) {
                 float diff = targetLum - 0.5f;
-                targetLum = clampf(targetLum + diff * (contrast - 1.0f) * 0.25f, 0.0f, 1.0f);
+                targetLum = clampf(targetLum + diff * (contrast - 1.0f) * 0.15f, 0.0f, 1.0f);
             }
-            // Preserve shadows: never lift below 0.15 luminance.
-            if (targetLum < 0.15f) targetLum = lum;
+            // Hard shadow preservation: never lift below 0.12 luminance.
+            if (targetLum < 0.12f) targetLum = lum;
 
             float lumScale = (lum > 0.001f) ? (targetLum / lum) : 1.0f;
             r = clampf(r * lumScale, 0.0f, 1.0f);

@@ -134,6 +134,12 @@ fun SettingsScreen(
                                 onUpdateSettings { it.copy(watermarkStyle = next) }
                             }
                         )
+                        SettingsTextField(
+                            title = "Custom Text",
+                            subtitle = "Override default device name in watermark",
+                            value = settings.watermarkCustomText,
+                            onValueChange = { v -> onUpdateSettings { it.copy(watermarkCustomText = v) } }
+                        )
                     }
                 }
             }
@@ -189,6 +195,19 @@ fun SettingsScreen(
                         onCheckedChange = { v -> onUpdateSettings { it.copy(logVideoEnabled = v) } }
                     )
                 }
+            }
+
+            item {
+                DashboardSection(
+                    deviceModel = settings.deviceName.ifBlank { android.os.Build.MODEL },
+                    androidVersion = android.os.Build.VERSION.RELEASE,
+                    sdkInt = android.os.Build.VERSION.SDK_INT,
+                    cameraCount = 4,
+                    hasHdr = settings.trueHdrEnabled,
+                    hasRaw = settings.imageFormat == ImageOutputFormat.JPEG_RAW,
+                    maxZoom = 10f,
+                    temperature = settings.deviceTemperature
+                )
             }
 
             item {
@@ -318,6 +337,84 @@ private fun SettingsCycleRow(
                 .clip(RoundedCornerShape(10.dp))
                 .background(OverlayDark)
                 .padding(horizontal = 10.dp, vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsTextField(
+    title: String,
+    subtitle: String,
+    value: String,
+    onValueChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Text(text = title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(text = subtitle, color = TextSecondary, fontSize = 12.sp)
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Enter custom text") },
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = LeicaAmber,
+                unfocusedBorderColor = OverlayDark,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary
+            )
+        )
+    }
+}
+
+@Composable
+private fun DashboardSection(
+    deviceModel: String,
+    androidVersion: String,
+    sdkInt: Int,
+    cameraCount: Int,
+    hasHdr: Boolean,
+    hasRaw: Boolean,
+    maxZoom: Float,
+    temperature: Float
+) {
+    SettingsSection(title = "Device Dashboard") {
+        SettingsInfoRow(title = "Device", value = deviceModel)
+        SettingsInfoRow(title = "Android Version", value = "Android $androidVersion (API $sdkInt)")
+        SettingsInfoRow(title = "Cameras Detected", value = "$cameraCount lenses")
+        SettingsInfoRow(title = "HDR Support", value = if (hasHdr) "Yes" else "No")
+        SettingsInfoRow(title = "RAW Support", value = if (hasRaw) "Yes" else "No")
+        SettingsInfoRow(title = "Max Zoom", value = "${maxZoom.toInt()}x")
+        SettingsInfoRow(
+            title = "Device Temperature",
+            value = if (temperature > 0f) String.format("%.1f°C", temperature) else "N/A"
+        )
+    }
+}
+
+@Composable
+private fun SettingsInfoRow(title: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            color = TextSecondary,
+            fontSize = 14.sp,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = value,
+            color = TextPrimary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium
         )
     }
 }

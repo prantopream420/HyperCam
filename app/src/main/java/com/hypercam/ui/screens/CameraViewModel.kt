@@ -474,6 +474,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     colorProfile = currentSettings.colorProfile,
                     watermarkEnabled = _isWatermarkEnabled.value,
                     watermarkStyle = currentSettings.watermarkStyle,
+                    watermarkCustomText = currentSettings.watermarkCustomText,
                     exifSummary = exifSummary
                 )
 

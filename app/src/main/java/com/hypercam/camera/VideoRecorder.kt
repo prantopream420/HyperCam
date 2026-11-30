@@ -169,12 +169,11 @@ class VideoRecorder(private val context: Context) {
                     return prepareWith(chosenSize, quality.fps, MediaRecorder.VideoEncoder.HEVC)
                         .also { mediaRecorder = it } to quality.fps
                 } catch (_: Exception) {
-                    // Fall through to 30fps H.264 fallback
+                    // Fall through to H.264 fallback
                 }
             }
-            Log.w(TAG, "Primary video profile (${chosenSize} @ ${quality.fps}fps) failed, falling back to 30fps H264", e)
-            val fallbackSize = if (chosenSize.width > 1920 && quality.fps > 30) chosenSize else Size(1920, 1080)
-            prepareWith(fallbackSize, 30, MediaRecorder.VideoEncoder.H264) to 30
+            Log.w(TAG, "Primary video profile (${chosenSize} @ ${quality.fps}fps) failed, falling back to H264", e)
+            prepareWith(chosenSize, quality.fps, MediaRecorder.VideoEncoder.H264) to quality.fps
         }
 
         mediaRecorder = recorder
