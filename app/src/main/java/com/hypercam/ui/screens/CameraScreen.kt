@@ -633,17 +633,7 @@ fun CameraScreen(
                 )
 
                 IconButton(
-                    onClick = {
-                        // On devices with multiple back cameras (Samsung ultra-wide,
-                        // telephoto, etc.), cycle through physical back lenses first;
-                        // fall back to front/back switch when only one back camera.
-                        val info = currentCameraInfo
-                        if (info != null && info.isBackCamera) {
-                            viewModel.cycleBackLens()
-                        } else {
-                            viewModel.switchCamera()
-                        }
-                    },
+                    onClick = { viewModel.switchCamera() },
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
