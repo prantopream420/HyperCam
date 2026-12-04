@@ -12,6 +12,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.hypercam.camera.AspectRatio
 import com.hypercam.camera.CameraMode
 import com.hypercam.camera.CaptureConfig
+import com.hypercam.camera.LensCalibration
 import com.hypercam.settings.ColorProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -122,20 +123,23 @@ class ImageProcessor(private val context: Context) {
         val expNs = captureResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: config.shutterSpeed ?: 16_000_000L
         val focusDist = captureResult?.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: config.focusDistance
         val isHighRes = bitmap.width.toLong() * bitmap.height.toLong() > 25_000_000L
+        val lensProfile = LensCalibration.postProcessProfile(isFrontCamera)
 
         // 1. Multi-frame alignment + fusion with ghost rejection (handles burst
         //    stacks and true EV brackets). Falls back to temporal+spatial denoise
         //    when native fusion is unavailable.
-        val lumaNr = when {
+        val baseLumaNr = when {
             isHighRes && alignedExtras.isEmpty() -> 0.08f
             mode == CameraMode.NIGHT -> ((iso - 50f) / 850f).coerceIn(0.32f, 0.85f)
-            else -> ((iso - 50f) / 1100f).coerceIn(0.18f, 0.68f)
+            else -> ((iso - 50f) / 1100f).coerceIn(0.16f, 0.65f)
         }
-        val chromaNr = when {
+        val baseChromaNr = when {
             isHighRes && alignedExtras.isEmpty() -> 0.22f
             mode == CameraMode.NIGHT -> ((iso - 40f) / 600f).coerceIn(0.45f, 0.96f)
             else -> ((iso - 40f) / 720f).coerceIn(0.34f, 0.90f)
         }
+        val lumaNr = (baseLumaNr * lensProfile.lumaNrScale).coerceIn(0.05f, 0.90f)
+        val chromaNr = (baseChromaNr * lensProfile.chromaNrScale).coerceIn(0.15f, 0.98f)
 
         val allFrames = (listOf(bitmap) + alignedExtras).toTypedArray()
         val denoisedOut = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
@@ -165,24 +169,27 @@ class ImageProcessor(private val context: Context) {
         // 3. Highlight-recovery aware tone curve: recovers clipped highlights from
         //    the green channel, applies a filmic shoulder, lifts midtones without
         //    lifting the noise floor in deep shadows (authenticity preserved).
-        val hdrStrength = when {
-            mode == CameraMode.NIGHT -> 0.90f
-            hdrEnabled -> 0.86f
-            mode == CameraMode.PORTRAIT -> 0.78f
-            else -> 0.42f
+        val baseHdrStrength = when {
+            mode == CameraMode.NIGHT -> 0.88f
+            hdrEnabled -> 0.82f
+            mode == CameraMode.PORTRAIT -> 0.72f
+            else -> 0.38f
         }
-        val contrast = when {
+        val hdrStrength = (baseHdrStrength * lensProfile.hdrStrengthScale).coerceIn(0.15f, 0.95f)
+        val baseContrast = when {
             mode == CameraMode.NIGHT -> 1.08f
             hdrEnabled -> 1.06f
             mode == CameraMode.PORTRAIT -> 1.05f
             else -> 1.05f
         }
+        val contrast = (baseContrast + lensProfile.contrastOffset).coerceIn(0.90f, 1.25f)
         val saturation = if (aiEnabled) 1.08f else 1.04f
-        val clarity = when {
+        val baseClarity = when {
             mode == CameraMode.PORTRAIT -> 0.14f
             alignedExtras.isNotEmpty() -> 0.26f
             else -> 0.20f
         }
+        val clarity = (baseClarity + lensProfile.clarityBoost).coerceIn(0.0f, 0.45f)
 
         NativeProcessor.applyHighlightRecoveryToneSafe(bitmap, hdrStrength, contrast, saturation, clarity)
 

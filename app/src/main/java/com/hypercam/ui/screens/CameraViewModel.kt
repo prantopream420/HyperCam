@@ -66,6 +66,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var zoomAnimJob: Job? = null
     private var lastZoomUpdateNs: Long = 0L
     private var portraitPreviewBusy = false
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val backgroundProcessingDispatcher = Dispatchers.Default.limitedParallelism(1)
 
     val previewSize: StateFlow<Size> = cameraEngine.previewSize
     val sensorOrientation: StateFlow<Int> = cameraEngine.sensorOrientationFlow
@@ -332,7 +334,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraEngine.setCapturePipelineOptions(
             depthEnabled = (mode == CameraMode.PORTRAIT),
             rawEnabled = raw,
-            burstCount = burstCount
+            burstCount = burstCount,
+            nightMode = (mode == CameraMode.NIGHT)
         )
     }
 
@@ -436,10 +439,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _captureState.value = CaptureState.Idle
             _isProcessingPortrait.value = true
         } else {
-            _captureState.value = CaptureState.Processing
+            // Release shutter/UI immediately while NDK multi-frame fusion runs asynchronously
+            _captureState.value = CaptureState.Idle
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(backgroundProcessingDispatcher) {
             try {
                 val iso = result?.get(CaptureResult.SENSOR_SENSITIVITY) ?: _manualIso.value
                 val expNs = result?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _manualShutterSpeed.value

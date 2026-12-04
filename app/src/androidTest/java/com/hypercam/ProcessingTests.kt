@@ -79,6 +79,42 @@ class ProcessingTests {
     }
 
     @Test
+    fun alignedMultiFrameFusionHandlesHandShakeAndClippedHighlights() {
+        assertTrue(NativeProcessor.isLoaded)
+        val w = 128
+        val h = 128
+        val ref = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val shifted = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                // Bright clipped sky in top half, textured checker in bottom half
+                val refVal = if (y < 64) 255 else if (((x / 8) + (y / 8)) % 2 == 0) 140 else 80
+                ref.setPixel(x, y, Color.rgb(refVal, refVal, refVal))
+
+                // Underexposed + shifted by (4, 3) to simulate hand tremor
+                val sx = (x + 4).coerceIn(0, w - 1)
+                val sy = (y + 3).coerceIn(0, h - 1)
+                val darkVal = if (sy < 64) 170 else if (((sx / 8) + (sy / 8)) % 2 == 0) 95 else 55
+                shifted.setPixel(x, y, Color.rgb(darkVal, darkVal, darkVal))
+            }
+        }
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val ok = NativeProcessor.temporalSpatialDenoiseSafe(
+            frames = arrayOf(ref, shifted),
+            output = output,
+            lumaStrength = 0.25f,
+            chromaStrength = 0.4f
+        )
+        assertTrue("Aligned HDR fusion should succeed", ok)
+        val skyLum = Color.red(output.getPixel(64, 24))
+        assertTrue("Clipped sky ($skyLum) should recover highlight detail < 245", skyLum < 245)
+
+        ref.recycle()
+        shifted.recycle()
+        output.recycle()
+    }
+
+    @Test
     fun zoomMathQuinticSmoothstepAndDurationBounds() {
         assertEquals(0f, ZoomMath.quinticSmoothStep(0f), 1e-5f)
         assertEquals(0.5f, ZoomMath.quinticSmoothStep(0.5f), 1e-5f)

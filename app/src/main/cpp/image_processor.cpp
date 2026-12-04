@@ -498,6 +498,150 @@ void yuv420ToRgba(
 
 // ──────────────────── 10. temporalSpatialDenoise ───────────
 
+// Helper: compute exposure-normalized coarse luminance map for fast alignment
+static void buildCoarseLuma(
+    const ImageBuffer& img,
+    int dsW, int dsH,
+    float expScale,
+    std::vector<float>& outLuma
+) {
+    outLuma.resize(static_cast<size_t>(dsW) * dsH);
+    const float sx = static_cast<float>(img.width) / dsW;
+    const float sy = static_cast<float>(img.height) / dsH;
+    for (int y = 0; y < dsH; ++y) {
+        int iy = std::min(static_cast<int>(y * sy), img.height - 1);
+        const uint8_t* row = img.data + iy * img.stride;
+        for (int x = 0; x < dsW; ++x) {
+            int ix = std::min(static_cast<int>(x * sx), img.width - 1);
+            const uint8_t* px = row + ix * 4;
+            float lum = 0.299f * px[0] + 0.587f * px[1] + 0.114f * px[2];
+            outLuma[static_cast<size_t>(y) * dsW + x] = clampf(lum * expScale, 0.0f, 255.0f);
+        }
+    }
+}
+
+// Helper: compute Laplacian sharpness score on a coarse grid
+static float computeSharpnessScore(const ImageBuffer& img) {
+    const int stepX = std::max(2, img.width / 48);
+    const int stepY = std::max(2, img.height / 48);
+    double sumLap = 0.0;
+    int samples = 0;
+    for (int y = stepY; y < img.height - stepY; y += stepY) {
+        const uint8_t* rC = img.data + y * img.stride;
+        const uint8_t* rU = img.data + (y - 1) * img.stride;
+        const uint8_t* rD = img.data + (y + 1) * img.stride;
+        for (int x = stepX; x < img.width - stepX; x += stepX) {
+            auto lum = [](const uint8_t* p) -> float {
+                return 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+            };
+            float c = lum(rC + x * 4);
+            float lap = std::abs(4.0f * c - lum(rC + (x - 1) * 4) - lum(rC + (x + 1) * 4)
+                                 - lum(rU + x * 4) - lum(rD + x * 4));
+            sumLap += lap;
+            ++samples;
+        }
+    }
+    return static_cast<float>(sumLap / std::max(1, samples));
+}
+
+// Helper: estimate global (dx, dy) shift in full-res pixels using coarse luma pyramid
+static void estimateGlobalShift(
+    const std::vector<float>& refLuma,
+    const std::vector<float>& curLuma,
+    int dsW, int dsH,
+    int fullW, int fullH,
+    const ImageBuffer& refImg,
+    const ImageBuffer& curImg,
+    float expScale,
+    int& outDx, int& outDy
+) {
+    const int maxCoarse = 8; // +/- 8 coarse pixels (~+/- 64 full-res pixels)
+    int bestCx = 0, bestCy = 0;
+    double bestSad = 1e18;
+
+    // Coarse 2-step search
+    for (int dy = -maxCoarse; dy <= maxCoarse; dy += 2) {
+        for (int dx = -maxCoarse; dx <= maxCoarse; dx += 2) {
+            double sad = 0.0;
+            int cnt = 0;
+            for (int y = maxCoarse; y < dsH - maxCoarse; y += 2) {
+                const float* rRow = refLuma.data() + y * dsW;
+                const float* cRow = curLuma.data() + (y + dy) * dsW + dx;
+                for (int x = maxCoarse; x < dsW - maxCoarse; x += 2) {
+                    sad += std::abs(rRow[x] - cRow[x]);
+                    ++cnt;
+                }
+            }
+            if (cnt > 0 && sad / cnt < bestSad) {
+                bestSad = sad / cnt;
+                bestCx = dx;
+                bestCy = dy;
+            }
+        }
+    }
+
+    // Refine +/- 1 in coarse space
+    int rCx = bestCx, rCy = bestCy;
+    for (int dy = bestCy - 1; dy <= bestCy + 1; ++dy) {
+        for (int dx = bestCx - 1; dx <= bestCx + 1; ++dx) {
+            double sad = 0.0;
+            int cnt = 0;
+            for (int y = maxCoarse; y < dsH - maxCoarse; ++y) {
+                int ny = clampf(static_cast<float>(y + dy), 0.0f, static_cast<float>(dsH - 1));
+                const float* rRow = refLuma.data() + y * dsW;
+                const float* cRow = curLuma.data() + ny * dsW;
+                for (int x = maxCoarse; x < dsW - maxCoarse; ++x) {
+                    int nx = std::min(std::max(x + dx, 0), dsW - 1);
+                    sad += std::abs(rRow[x] - cRow[nx]);
+                    ++cnt;
+                }
+            }
+            if (cnt > 0 && sad / cnt < bestSad) {
+                bestSad = sad / cnt;
+                rCx = dx;
+                rCy = dy;
+            }
+        }
+    }
+
+    int approxDx = static_cast<int>(rCx * (static_cast<float>(fullW) / dsW));
+    int approxDy = static_cast<int>(rCy * (static_cast<float>(fullH) / dsH));
+
+    // Fine +/- 4 full-res pixel refinement on strided grid
+    const int stepX = std::max(4, fullW / 64);
+    const int stepY = std::max(4, fullH / 64);
+    int bestFx = approxDx, bestFy = approxDy;
+    double bestFullSad = 1e18;
+    const int margin = 24;
+    for (int dy = approxDy - 4; dy <= approxDy + 4; dy += 2) {
+        for (int dx = approxDx - 4; dx <= approxDx + 4; dx += 2) {
+            double sad = 0.0;
+            int cnt = 0;
+            for (int y = margin; y < fullH - margin; y += stepY) {
+                int cy = std::min(std::max(y + dy, 0), fullH - 1);
+                const uint8_t* rRow = refImg.data + y * refImg.stride;
+                const uint8_t* cRow = curImg.data + cy * curImg.stride;
+                for (int x = margin; x < fullW - margin; x += stepX) {
+                    int cx = std::min(std::max(x + dx, 0), fullW - 1);
+                    const uint8_t* rp = rRow + x * 4;
+                    const uint8_t* cp = cRow + cx * 4;
+                    float rl = 0.299f * rp[0] + 0.587f * rp[1] + 0.114f * rp[2];
+                    float cl = clampf((0.299f * cp[0] + 0.587f * cp[1] + 0.114f * cp[2]) * expScale, 0.0f, 255.0f);
+                    sad += std::abs(rl - cl);
+                    ++cnt;
+                }
+            }
+            if (cnt > 0 && sad / cnt < bestFullSad) {
+                bestFullSad = sad / cnt;
+                bestFx = dx;
+                bestFy = dy;
+            }
+        }
+    }
+    outDx = bestFx;
+    outDy = bestFy;
+}
+
 void temporalSpatialDenoise(
     ImageBuffer* frames,
     int count,
@@ -511,7 +655,7 @@ void temporalSpatialDenoise(
     const int h = output.height;
     const size_t nPx = static_cast<size_t>(w) * h;
 
-    // 1. Multi-frame HDR exposure fusion + motion-adaptive temporal denoising
+    // 1. Multi-frame HDR exposure fusion + aligned motion-adaptive temporal denoising
     if (count == 1) {
         if (frames[0].data != output.data) {
             for (int y = 0; y < h; ++y) {
@@ -521,6 +665,8 @@ void temporalSpatialDenoise(
             }
         }
     } else {
+        std::vector<ImageBuffer> ordered(frames, frames + count);
+
         // Estimate per-frame mean luminance on a coarse 32x32 grid to detect HDR bracketing
         std::vector<float> meanLum(static_cast<size_t>(count), 1.0f);
         const int stepX = std::max(1, w / 32);
@@ -529,7 +675,7 @@ void temporalSpatialDenoise(
             double acc = 0.0;
             int samples = 0;
             for (int y = 0; y < h; y += stepY) {
-                const uint8_t* row = frames[k].data + y * frames[k].stride;
+                const uint8_t* row = ordered[k].data + y * ordered[k].stride;
                 for (int x = 0; x < w; x += stepX) {
                     const uint8_t* px = row + x * 4;
                     acc += 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
@@ -547,13 +693,99 @@ void temporalSpatialDenoise(
             }
         }
 
+        // For non-bracketed bursts, select the sharpest frame as reference anchor
+        if (!isHdrBracketed) {
+            int bestIdx = 0;
+            float bestSharp = computeSharpnessScore(ordered[0]);
+            for (int k = 1; k < count; ++k) {
+                float s = computeSharpnessScore(ordered[k]);
+                if (s > bestSharp) {
+                    bestSharp = s;
+                    bestIdx = k;
+                }
+            }
+            if (bestIdx != 0) {
+                std::swap(ordered[0], ordered[bestIdx]);
+                std::swap(meanLum[0], meanLum[bestIdx]);
+            }
+        }
+
+        // Coarse-to-fine alignment (global + 4x4 local tile refinement) for each non-ref frame
+        static constexpr int TILES_X = 4;
+        static constexpr int TILES_Y = 4;
+        struct FrameAlign {
+            int tileDx[TILES_Y][TILES_X];
+            int tileDy[TILES_Y][TILES_X];
+        };
+        std::vector<FrameAlign> alignments(static_cast<size_t>(count));
+        const int dsW = std::min(std::max(w / 8, 64), 200);
+        const int dsH = std::min(std::max(h / 8, 64), 200);
+        std::vector<float> refCoarse;
+        buildCoarseLuma(ordered[0], dsW, dsH, 1.0f, refCoarse);
+
+        for (int k = 1; k < count; ++k) {
+            float expScale = meanLum[0] / std::max(meanLum[k], 4.0f);
+            std::vector<float> curCoarse;
+            buildCoarseLuma(ordered[k], dsW, dsH, expScale, curCoarse);
+
+            int gDx = 0, gDy = 0;
+            estimateGlobalShift(refCoarse, curCoarse, dsW, dsH, w, h, ordered[0], ordered[k], expScale, gDx, gDy);
+
+            // Refine per-tile (+/- 3 px) around global shift for rotational/local hand-shake resilience
+            const int tileW = std::max(1, w / TILES_X);
+            const int tileH = std::max(1, h / TILES_Y);
+            const int tStepX = std::max(4, tileW / 12);
+            const int tStepY = std::max(4, tileH / 12);
+            for (int ty = 0; ty < TILES_Y; ++ty) {
+                int yStart = ty * tileH + 4;
+                int yEnd = std::min((ty + 1) * tileH - 4, h - 1);
+                for (int tx = 0; tx < TILES_X; ++tx) {
+                    int xStart = tx * tileW + 4;
+                    int xEnd = std::min((tx + 1) * tileW - 4, w - 1);
+                    int bestLdx = gDx, bestLdy = gDy;
+                    double bestSad = 1e18;
+                    for (int dy = gDy - 3; dy <= gDy + 3; dy += 1) {
+                        for (int dx = gDx - 3; dx <= gDx + 3; dx += 1) {
+                            double sad = 0.0;
+                            int cnt = 0;
+                            for (int y = yStart; y < yEnd; y += tStepY) {
+                                int cy = std::min(std::max(y + dy, 0), h - 1);
+                                const uint8_t* rRow = ordered[0].data + y * ordered[0].stride;
+                                const uint8_t* cRow = ordered[k].data + cy * ordered[k].stride;
+                                for (int x = xStart; x < xEnd; x += tStepX) {
+                                    int cx = std::min(std::max(x + dx, 0), w - 1);
+                                    const uint8_t* rp = rRow + x * 4;
+                                    const uint8_t* cp = cRow + cx * 4;
+                                    float rl = 0.299f * rp[0] + 0.587f * rp[1] + 0.114f * rp[2];
+                                    float cl = clampf((0.299f * cp[0] + 0.587f * cp[1] + 0.114f * cp[2]) * expScale, 0.0f, 255.0f);
+                                    sad += std::abs(rl - cl);
+                                    ++cnt;
+                                }
+                            }
+                            if (cnt > 0 && sad / cnt < bestSad) {
+                                bestSad = sad / cnt;
+                                bestLdx = dx;
+                                bestLdy = dy;
+                            }
+                        }
+                    }
+                    alignments[k].tileDx[ty][tx] = bestLdx;
+                    alignments[k].tileDy[ty][tx] = bestLdy;
+                }
+            }
+        }
+
         const float thresh = 22.0f + clampf(lumaStrength, 0.0f, 1.0f) * 30.0f;
         const float invThresh2 = 1.0f / (thresh * thresh);
+        const int tileW = std::max(1, w / TILES_X);
+        const int tileH = std::max(1, h / TILES_Y);
 
         for (int y = 0; y < h; ++y) {
-            const uint8_t* refRow = frames[0].data + y * frames[0].stride;
+            const uint8_t* refRow = ordered[0].data + y * ordered[0].stride;
             uint8_t* outRow = output.data + y * output.stride;
+            const int ty = std::min(y / tileH, TILES_Y - 1);
             for (int x = 0; x < w; ++x) {
+                const int tx = std::min(x / tileW, TILES_X - 1);
                 const uint8_t* rPx = refRow + x * 4;
                 float r0 = from_u8(rPx[0]);
                 float g0 = from_u8(rPx[1]);
@@ -561,27 +793,23 @@ void temporalSpatialDenoise(
                 float y0 = 0.299f * r0 + 0.587f * g0 + 0.114f * b0;
 
                 if (isHdrBracketed) {
-                    // Mertens exposure-fusion weight (contrast * saturation * well-exposedness) + ghost rejection
-                    auto computeMertensWeight = [&](const uint8_t* rowPtr, const uint8_t* pxPtr,
-                                                    int pxX, int pxY, int frameStride,
+                    // Mertens exposure-fusion weight (contrast * saturation * well-exposedness) + highlight-safe ghost rejection
+                    auto computeMertensWeight = [&](const ImageBuffer& buf, int pxX, int pxY,
                                                     float r, float g, float b, float lum) -> float {
-                        // 1. Well-exposedness: Gaussian centered at 0.5 (128)
                         float normY = lum / 255.0f;
-                        float d = (normY - 0.5f) / 0.28f;
-                        float wellExposed = std::exp(-0.5f * d * d) + 0.05f;
+                        float d = (normY - 0.48f) / 0.26f;
+                        float wellExposed = std::exp(-0.5f * d * d) + 0.03f;
 
-                        // 2. Saturation: channel spread
                         float maxC = std::max(r, std::max(g, b));
                         float minC = std::min(r, std::min(g, b));
                         float sat = (maxC - minC) / 255.0f + 0.08f;
 
-                        // 3. Contrast: 4-neighbor Laplacian magnitude on luma
                         int xm = std::max(pxX - 1, 0);
                         int xp = std::min(pxX + 1, w - 1);
                         int ym = std::max(pxY - 1, 0);
                         int yp = std::min(pxY + 1, h - 1);
                         auto lumAt = [&](int lx, int ly) -> float {
-                            const uint8_t* p = (ly == pxY ? rowPtr : (rowPtr + (ly - pxY) * frameStride)) + lx * 4;
+                            const uint8_t* p = buf.data + ly * buf.stride + lx * 4;
                             return 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
                         };
                         float lap = std::abs(4.0f * lum - lumAt(xm, pxY) - lumAt(xp, pxY) - lumAt(pxX, ym) - lumAt(pxX, yp));
@@ -590,29 +818,38 @@ void temporalSpatialDenoise(
                         return wellExposed * std::pow(sat, 0.35f) * std::pow(contrast, 0.45f);
                     };
 
-                    float w0 = computeMertensWeight(refRow, rPx, x, y, frames[0].stride, r0, g0, b0, y0) + 0.12f;
+                    float w0Bias = (y0 > 235.0f || y0 < 15.0f) ? 0.02f : 0.10f;
+                    float w0 = computeMertensWeight(ordered[0], x, y, r0, g0, b0, y0) + w0Bias;
                     float sumR = r0 * w0, sumG = g0 * w0, sumB = b0 * w0, wSum = w0;
 
                     for (int k = 1; k < count; ++k) {
-                        const uint8_t* kRow = frames[k].data + y * frames[k].stride;
-                        const uint8_t* kPx = kRow + x * 4;
+                        int ax = std::min(std::max(x + alignments[k].tileDx[ty][tx], 0), w - 1);
+                        int ay = std::min(std::max(y + alignments[k].tileDy[ty][tx], 0), h - 1);
+                        const uint8_t* kPx = ordered[k].data + ay * ordered[k].stride + ax * 4;
                         float rk = from_u8(kPx[0]);
                         float gk = from_u8(kPx[1]);
                         float bk = from_u8(kPx[2]);
                         float yk = 0.299f * rk + 0.587f * gk + 0.114f * bk;
 
-                        // Ghost rejection using exposure-normalized luma comparison
-                        float expScale = meanLum[0] / std::max(meanLum[k], 4.0f);
-                        float normDiff = std::abs(yk * expScale - y0);
-                        float ghostW = 1.0f / (1.0f + normDiff * normDiff * (1.0f / (42.0f * 42.0f)));
+                        // Ghost rejection: skip clipping-induced false positives when ref is saturated or crushed
+                        bool refClippedHigh = (y0 >= 242.0f && meanLum[k] < meanLum[0] - 8.0f);
+                        bool refCrushedLow = (y0 <= 14.0f && meanLum[k] > meanLum[0] + 8.0f);
+                        float ghostW = 1.0f;
+                        if (!refClippedHigh && !refCrushedLow) {
+                            float expScale = meanLum[0] / std::max(meanLum[k], 4.0f);
+                            float normDiff = std::abs(yk * expScale - y0);
+                            ghostW = 1.0f / (1.0f + normDiff * normDiff * (1.0f / (44.0f * 44.0f)));
+                        }
 
-                        float mertensW = computeMertensWeight(kRow, kPx, x, y, frames[k].stride, rk, gk, bk, yk);
+                        float mertensW = computeMertensWeight(ordered[k], ax, ay, rk, gk, bk, yk);
 
-                        // Boost underexposed frame in bright highlights and overexposed frame in deep shadows
+                        // Strongly favour underexposed frames in bright highlights & suppress overexposed frames there
                         if (meanLum[k] < meanLum[0] - 8.0f && y0 > 185.0f) {
-                            mertensW *= 2.2f;
+                            mertensW *= (y0 > 232.0f) ? 3.5f : 2.3f;
+                        } else if (meanLum[k] > meanLum[0] + 8.0f && y0 > 195.0f) {
+                            mertensW *= 0.05f;
                         } else if (meanLum[k] > meanLum[0] + 8.0f && y0 < 68.0f) {
-                            mertensW *= 1.85f;
+                            mertensW *= 1.95f;
                         }
 
                         float wt = mertensW * ghostW;
@@ -629,7 +866,9 @@ void temporalSpatialDenoise(
                 } else {
                     float sumR = r0, sumG = g0, sumB = b0, wSum = 1.0f;
                     for (int k = 1; k < count; ++k) {
-                        const uint8_t* kPx = frames[k].data + y * frames[k].stride + x * 4;
+                        int ax = std::min(std::max(x + alignments[k].tileDx[ty][tx], 0), w - 1);
+                        int ay = std::min(std::max(y + alignments[k].tileDy[ty][tx], 0), h - 1);
+                        const uint8_t* kPx = ordered[k].data + ay * ordered[k].stride + ax * 4;
                         float rk = from_u8(kPx[0]);
                         float gk = from_u8(kPx[1]);
                         float bk = from_u8(kPx[2]);
@@ -821,19 +1060,19 @@ void applyHyperOsToneAndColor(
 
             float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
 
-            // HyperOS HDR shadow lift + filmic highlight shoulder roll-off
+            // HyperOS HDR shadow lift + S-curve contrast + filmic highlight shoulder roll-off
             float targetLum = lum;
             if (hdrStrength > 0.0f) {
-                float shadowLift = hdrStrength * 0.20f * std::pow(1.0f - lum, 2.3f);
+                float shadowLift = hdrStrength * 0.14f * std::pow(1.0f - lum, 2.5f);
                 targetLum = clampf(targetLum + shadowLift, 0.0f, 1.0f);
+            }
+            // S-curve contrast around 0.5 before highlight roll-off so highlights never clip back up
+            if (contrast != 1.0f) {
+                targetLum = clampf((targetLum - 0.5f) * contrast + 0.5f, 0.0f, 1.18f);
             }
             if (targetLum > highlightShoulder) {
                 float excess = targetLum - highlightShoulder;
-                targetLum = highlightShoulder + excess / (1.0f + rollGain * excess * 2.6f);
-            }
-            // S-curve contrast around 0.5
-            if (contrast != 1.0f) {
-                targetLum = clampf((targetLum - 0.5f) * contrast + 0.5f, 0.0f, 1.0f);
+                targetLum = clampf(highlightShoulder + excess / (1.0f + rollGain * excess * 2.8f), 0.0f, 1.0f);
             }
 
             float lumScale = (lum > 0.001f) ? (targetLum / lum) : 1.0f;

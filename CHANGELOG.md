@@ -5,6 +5,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [1.4.3] — 2026-12-05
+
+### ✨ What's Improved
+- **Outdoor Daylight & Highlight Protection**:
+  - Smart scene-luminance detection automatically adjusts exposure bias and HDR brackets in bright sun/sky so clouds and highlights keep their detail instead of blowing out white.
+  - Fixed conflicting Camera2 HDR scene mode & ZSL flags during multi-frame bursts so every bracketed frame captures at its true target exposure.
+  - Improved C++ tone-mapping highlight roll-off and Mertens HDR fusion so bright skies and deep shadows blend naturally.
+- **Crisper, Better-Exposed Front Camera (Selfies)**:
+  - Separated front-camera (`LENS_FACING_FRONT`) tuning from the rear camera: dedicated upper-center metering, subtle `-0.25 to -0.50 EV` highlight protection, and proper fixed-focus handling so selfies don't overexpose or stall waiting for AF.
+  - Tuned post-processing for the front lens (gentler luma smoothing, stronger chroma noise cleanup, and boosted micro-contrast/clarity) for sharper, higher-contrast portraits without waxy skin.
+- **Hand-Shake & Motion Resilience**:
+  - Added multi-scale coarse-to-fine global + `4×4` local tile alignment in C++ (`image_processor.cpp`) and sharpest-frame anchor selection so slight hand tremor no longer blurs multi-frame bursts.
+  - Handheld shutter speeds are now capped (`1/30s` in Photo/Portrait/Front, `1/15s` in Night) with automatic ISO trade-off to keep shots sharp.
+- **Smoother Viewfinder & Background Processing**:
+  - YUV-to-RGBA decoding and NDK multi-frame fusion now run on dedicated background threads, keeping the camera preview and shutter responsive.
+
+---
+
 ## [1.4.0] — 2026-11-29
 
 ### ✨ Added — Strong Image Engine

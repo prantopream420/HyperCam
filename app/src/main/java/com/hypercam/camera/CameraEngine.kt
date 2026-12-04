@@ -77,11 +77,15 @@ class CameraEngine(private val context: Context) {
     private var enableDepthStream: Boolean = false
     private var enableRawStream: Boolean = false
     private var burstFrameCount: Int = 1
+    private var isNightModeCapture: Boolean = false
+    private var hasCustomMeteringRegion: Boolean = false
     private var previewSurfaceTexture: SurfaceTexture? = null
     private var previewSurface: Surface? = null
 
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
+    private var imageReaderThread: HandlerThread? = null
+    private var imageReaderHandler: Handler? = null
     private val sessionExecutor = Executors.newSingleThreadExecutor()
     private val cameraOpenCloseLock = Semaphore(1)
 
@@ -280,11 +284,13 @@ class CameraEngine(private val context: Context) {
     fun setCapturePipelineOptions(
         depthEnabled: Boolean,
         rawEnabled: Boolean,
-        burstCount: Int = 4
+        burstCount: Int = 4,
+        nightMode: Boolean = false
     ) {
         enableDepthStream = depthEnabled
         enableRawStream = rawEnabled
         burstFrameCount = burstCount.coerceIn(1, 5)
+        isNightModeCapture = nightMode
     }
 
     fun getMaxNativeOutputSize(format: Int = ImageFormat.JPEG): Size? =
@@ -360,6 +366,7 @@ class CameraEngine(private val context: Context) {
         }
 
         startBackgroundThread()
+        hasCustomMeteringRegion = false
         targetPreviewAspectRatio = previewAspectRatio
         if (previewSurfaceTexture !== surfaceTexture) {
             previewSurface?.release()
@@ -513,7 +520,7 @@ class CameraEngine(private val context: Context) {
                 } finally {
                     image.close()
                 }
-            }, backgroundHandler)
+            }, imageReaderHandler ?: backgroundHandler)
         }
 
         // Optional Camera2 DEPTH16 stream for hardware-accurate Portrait bokeh
@@ -865,12 +872,15 @@ class CameraEngine(private val context: Context) {
     fun triggerAutofocus(x: Float, y: Float) {
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
-        val sensorRect = characteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val info = getCurrentCameraInfo()
+        val sensorRect = info?.activeArraySize
+            ?: characteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            ?: return
 
         try {
             var nx = x.coerceIn(0f, 1f)
-            var ny = y.coerceIn(0f, 1f)
-            if (getCurrentCameraInfo()?.isFrontCamera == true) {
+            val ny = y.coerceIn(0f, 1f)
+            if (info?.isFrontCamera == true) {
                 nx = 1f - nx
             }
 
@@ -894,22 +904,31 @@ class CameraEngine(private val context: Context) {
             )
 
             val meteringRect = MeteringRectangle(focusRect, MeteringRectangle.METERING_WEIGHT_MAX - 1)
-            val maxAfRegions = characteristics?.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
-            val maxAeRegions = characteristics?.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+            val maxAfRegions = info?.maxAfRegions ?: (characteristics?.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0)
+            val maxAeRegions = info?.maxAeRegions ?: (characteristics?.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0)
+            val isFixedFocus = info?.isFixedFocus == true
+            val supportsAfAuto = info?.availableAfModes?.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) != false
 
-            if (maxAfRegions > 0) {
+            if (!isFixedFocus && maxAfRegions > 0) {
                 builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(meteringRect))
             }
             if (maxAeRegions > 0) {
                 builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(meteringRect))
+                hasCustomMeteringRegion = true
             }
 
-            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
-            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
-            session.capture(builder.build(), captureCallback, backgroundHandler)
+            if (!isFixedFocus && supportsAfAuto) {
+                builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                session.capture(builder.build(), captureCallback, backgroundHandler)
 
-            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
-            session.setRepeatingRequest(builder.build(), captureCallback, backgroundHandler)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+                session.setRepeatingRequest(builder.build(), captureCallback, backgroundHandler)
+            } else {
+                // Fixed-focus lens (e.g. front camera): update AE metering region and confirm focus immediately
+                session.setRepeatingRequest(builder.build(), captureCallback, backgroundHandler)
+                onFocusStateChanged?.invoke(true)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "triggerAutofocus failed", e)
         }
@@ -927,10 +946,23 @@ class CameraEngine(private val context: Context) {
         pendingCaptureConfig = config
         val session = captureSession ?: return
         val builder = previewRequestBuilder ?: return
+        val info = getCurrentCameraInfo()
 
         if (config.isManualExposure) {
             captureState = STATE_PICTURE_TAKEN
             captureStillPicture(config)
+            return
+        }
+
+        // Fixed-focus lenses (e.g. front cameras) have no movable lens: skip AF lock wait
+        if (info?.isFixedFocus == true) {
+            val aeState = lastCaptureResult?.get(CaptureResult.CONTROL_AE_STATE)
+            if (aeState == null || aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED) {
+                captureState = STATE_PICTURE_TAKEN
+                captureStillPicture(config)
+            } else {
+                runPrecaptureSequence()
+            }
             return
         }
 
@@ -1024,40 +1056,64 @@ class CameraEngine(private val context: Context) {
                 !config.isManualExposure
             expectedBurstFrames = if (useBurst) burstFrameCount else 1
 
-            val evRange = getCurrentCameraInfo()?.aeCompensationRange
+            val info = getCurrentCameraInfo()
+            val isFront = info?.isFrontCamera == true
+            val evRange = info?.aeCompensationRange
             val baseExpNs = lastCaptureResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
             val baseIso = lastCaptureResult?.get(CaptureResult.SENSOR_SENSITIVITY)
-            val isHdrBracketing = expectedBurstFrames >= 3 && config.hdrEnabled && !config.isManualExposure
-            val useManualExposureBracket = isHdrBracketing && baseExpNs != null && baseIso != null && baseExpNs > 0L
+            val scene = LensCalibration.classifyScene(baseIso, baseExpNs)
+            val maxHandheldNs = when {
+                isNightModeCapture -> LensCalibration.MAX_HANDHELD_SHUTTER_NIGHT_NS
+                isFront -> LensCalibration.MAX_HANDHELD_SHUTTER_FRONT_NS
+                else -> LensCalibration.MAX_HANDHELD_SHUTTER_PHOTO_NS
+            }
 
-            // Low-light adaptive exposure: when the metered scene is dark and the
-            // user is not in full manual mode, slightly lengthen the exposure time
-            // (gain light in-camera) instead of aggressively brightening in post,
-            // which would only amplify noise and destroy authenticity.
-            val lowLightBoost = computeLowLightExposureBoost(config, baseExpNs, baseIso)
+            val isHdrBracketing = expectedBurstFrames >= 3 && config.hdrEnabled && !config.isManualExposure
+            val useManualExposureBracket = isHdrBracketing &&
+                info?.isManualSupported == true &&
+                baseExpNs != null && baseIso != null && baseExpNs > 0L
+            val bracketOffsets = if (isHdrBracketing) {
+                LensCalibration.computeHdrBracketEvOffsets(scene, expectedBurstFrames, isFront)
+            } else {
+                null
+            }
 
             val requests = (0 until expectedBurstFrames).map { frameIdx ->
-                val frameConfig = if (useManualExposureBracket) {
-                    val bracketExp = when (frameIdx) {
-                        2 -> (baseExpNs!! * 0.32).toLong().coerceAtLeast(100_000L) // -1.6 EV highlights
-                        3 -> (baseExpNs!! * 2.15).toLong().coerceAtMost(120_000_000L) // +1.1 EV shadows
-                        else -> baseExpNs!!
+                val frameConfig = if (useManualExposureBracket && bracketOffsets != null) {
+                    val (targetIso, targetExp) = LensCalibration.computeBracketExposure(
+                        baseIso = baseIso!!,
+                        baseExpNs = baseExpNs!!,
+                        evStopOffset = bracketOffsets[frameIdx],
+                        maxHandheldNs = maxHandheldNs,
+                        isoRange = info!!.isoRange,
+                        exposureRange = info.exposureRange
+                    )
+                    config.copy(iso = targetIso, shutterSpeed = targetExp)
+                } else if (isHdrBracketing && bracketOffsets != null) {
+                    val baseEv = if (config.ev != 0) {
+                        config.ev
+                    } else {
+                        info?.evToCompensationSteps(
+                            LensCalibration.defaultEvBiasStops(isFront, scene, hdrEnabled = true)
+                        ) ?: 0
                     }
-                    config.copy(iso = baseIso, shutterSpeed = bracketExp)
-                } else if (isHdrBracketing) {
-                    val evOffset = when (frameIdx) {
-                        2 -> -5
-                        3 -> 4
-                        else -> 0
-                    }
-                    val targetEv = (config.ev + evOffset).let { v ->
+                    val offsetSteps = info?.evToCompensationSteps(bracketOffsets[frameIdx])
+                        ?: (bracketOffsets[frameIdx] * 3f).roundToInt()
+                    val targetEv = (baseEv + offsetSteps).let { v ->
                         if (evRange != null) v.coerceIn(evRange.lower, evRange.upper) else v
                     }
                     config.copy(ev = targetEv)
-                } else if (lowLightBoost != null && frameIdx == 0) {
-                    // Apply the longer shutter only to the primary frame; the rest
-                    // of a burst keep the metered exposure for alignment fusion.
-                    config.copy(shutterSpeed = lowLightBoost)
+                } else if (useBurst && info?.isManualSupported == true &&
+                    baseExpNs != null && baseIso != null && baseExpNs > maxHandheldNs
+                ) {
+                    val (cappedIso, cappedExp) = LensCalibration.capHandheldExposure(
+                        iso = baseIso,
+                        exposureNs = baseExpNs,
+                        maxHandheldNs = maxHandheldNs,
+                        isoRange = info.isoRange,
+                        exposureRange = info.exposureRange
+                    )
+                    config.copy(iso = cappedIso, shutterSpeed = cappedExp)
                 } else {
                     config
                 }
@@ -1067,14 +1123,19 @@ class CameraEngine(private val context: Context) {
                         depthImageReader?.surface?.let { ds -> addTarget(ds) }
                         rawImageReader?.surface?.let { rs -> addTarget(rs) }
                     }
-                    applyConfigToBuilder(this, frameConfig, isStillCapture = true)
+                    applyConfigToBuilder(
+                        builder = this,
+                        config = frameConfig,
+                        isStillCapture = true,
+                        isMultiFrameYuv = useBurst
+                    )
                     if (stillCaptureFormat == ImageFormat.JPEG) {
                         set(CaptureRequest.JPEG_QUALITY, 99.toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, pendingJpegOrientation)
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        // Disable ZSL during HDR bracketing so EV offsets actually apply to sensor exposure
-                        set(CaptureRequest.CONTROL_ENABLE_ZSL, !isHdrBracketing)
+                        // Disable ZSL during multi-frame bursts/HDR so fresh sequential frames reflect exact exposure targets
+                        set(CaptureRequest.CONTROL_ENABLE_ZSL, expectedBurstFrames == 1 && !config.hdrEnabled)
                     }
                 }.build()
             }
@@ -1152,12 +1213,15 @@ class CameraEngine(private val context: Context) {
     fun applyConfigToBuilder(
         builder: CaptureRequest.Builder,
         config: CaptureConfig,
-        isStillCapture: Boolean = false
+        isStillCapture: Boolean = false,
+        isMultiFrameYuv: Boolean = false
     ) {
         val info = getCurrentCameraInfo()
+        val isFront = info?.isFrontCamera == true
 
-        // Control mode + HDR Scene Mode when supported
-        if (config.hdrEnabled && info?.supportsHdrScene == true && !config.isManualExposure) {
+        // Control mode: keep CONTROL_MODE_AUTO during multi-frame YUV bursts so HAL doesn't
+        // override our exposure brackets or double-tone-map highlights.
+        if (config.hdrEnabled && info?.supportsHdrScene == true && !config.isManualExposure && !isMultiFrameYuv) {
             builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_USE_SCENE_MODE)
             builder.set(CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_HDR)
         } else {
@@ -1176,21 +1240,78 @@ class CameraEngine(private val context: Context) {
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
         } else {
-            builder.set(CaptureRequest.CONTROL_AE_MODE, config.resolvedAeMode)
-            builder.set(CaptureRequest.FLASH_MODE, config.flashMode.camera2FlashMode)
+            val desiredAeMode = config.resolvedAeMode
+            val supportedAeMode = if (info != null && info.availableAeModes.isNotEmpty() &&
+                !info.availableAeModes.contains(desiredAeMode)
+            ) {
+                CameraMetadata.CONTROL_AE_MODE_ON
+            } else {
+                desiredAeMode
+            }
+            builder.set(CaptureRequest.CONTROL_AE_MODE, supportedAeMode)
+            builder.set(
+                CaptureRequest.FLASH_MODE,
+                if (info?.hasFlash == true) config.flashMode.camera2FlashMode else CameraMetadata.FLASH_MODE_OFF
+            )
+
             val evRange = info?.aeCompensationRange
-            val clampedEv = if (evRange != null) config.ev.coerceIn(evRange.lower, evRange.upper) else config.ev
+            val effectiveEv = if (config.ev != 0) {
+                config.ev
+            } else if (info != null) {
+                val scene = LensCalibration.classifyScene(
+                    lastCaptureResult?.get(CaptureResult.SENSOR_SENSITIVITY),
+                    lastCaptureResult?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                )
+                val biasStops = LensCalibration.defaultEvBiasStops(isFront, scene, config.hdrEnabled)
+                info.evToCompensationSteps(biasStops)
+            } else {
+                0
+            }
+            val clampedEv = if (evRange != null) effectiveEv.coerceIn(evRange.lower, evRange.upper) else effectiveEv
             builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, clampedEv)
+
+            // Apply per-lens default AE metering region when user hasn't tapped to meter
+            if (!hasCustomMeteringRegion && (info?.maxAeRegions ?: 0) > 0 && info?.activeArraySize != null) {
+                val box = LensCalibration.defaultMeteringNormalizedBox(isFront)
+                val rect = LensCalibration.mapNormalizedBoxToSensorRect(
+                    box = box,
+                    sensorRect = info.activeArraySize,
+                    sensorOrientation = sensorOrientation,
+                    isFrontCamera = isFront
+                )
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(MeteringRectangle(rect, 600)))
+            }
         }
 
-        // AF & Manual Focus
-        if (config.isManualFocus) {
+        // AF & Manual / Fixed-Focus handling
+        if (info?.isFixedFocus == true) {
+            val afOff = if (info.availableAfModes.isEmpty() ||
+                info.availableAfModes.contains(CameraMetadata.CONTROL_AF_MODE_OFF)
+            ) {
+                CameraMetadata.CONTROL_AF_MODE_OFF
+            } else {
+                info.availableAfModes.first()
+            }
+            builder.set(CaptureRequest.CONTROL_AF_MODE, afOff)
+        } else if (config.isManualFocus) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
             val minFocusDist = info?.minFocusDistance ?: 10f
             val clampedDist = (config.focusDistance ?: 0f).coerceIn(0f, max(0.1f, minFocusDist))
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, clampedDist)
         } else {
-            builder.set(CaptureRequest.CONTROL_AF_MODE, config.resolvedAfMode)
+            val desiredAf = config.resolvedAfMode
+            val resolvedAf = if (info != null && info.availableAfModes.isNotEmpty() &&
+                !info.availableAfModes.contains(desiredAf)
+            ) {
+                if (info.availableAfModes.contains(CameraMetadata.CONTROL_AF_MODE_AUTO)) {
+                    CameraMetadata.CONTROL_AF_MODE_AUTO
+                } else {
+                    info.availableAfModes.first()
+                }
+            } else {
+                desiredAf
+            }
+            builder.set(CaptureRequest.CONTROL_AF_MODE, resolvedAf)
         }
 
         // White Balance
@@ -1204,16 +1325,25 @@ class CameraEngine(private val context: Context) {
             builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)
         }
 
-        // Pipeline quality: use balanced ISP settings that avoid camera.provider HAL aborts on Tensor G2
+        // Pipeline quality: capability-checked per-lens & burst-aware ISP tuning
+        val edgeModes = info?.availableEdgeModes.orEmpty()
+        val nrModes = info?.availableNoiseReductionModes.orEmpty()
+        builder.set(
+            CaptureRequest.EDGE_MODE,
+            LensCalibration.selectEdgeMode(edgeModes, isStillCapture, isMultiFrameYuv, isFront)
+        )
+        builder.set(
+            CaptureRequest.NOISE_REDUCTION_MODE,
+            LensCalibration.selectNoiseReductionMode(nrModes, isStillCapture, isMultiFrameYuv, isFront)
+        )
         if (isStillCapture) {
-            builder.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
-            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
             builder.set(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY)
-            builder.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)
+            if (info == null || info.availableTonemapModes.isEmpty() ||
+                info.availableTonemapModes.contains(CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)
+            ) {
+                builder.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)
+            }
             builder.set(CaptureRequest.SHADING_MODE, CameraMetadata.SHADING_MODE_HIGH_QUALITY)
-        } else {
-            builder.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_FAST)
-            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_FAST)
         }
 
         // Zoom (supports 0.5x ultrawide up to 30x on Pixel 7 Pro via CONTROL_ZOOM_RATIO)
@@ -1311,17 +1441,25 @@ class CameraEngine(private val context: Context) {
             backgroundThread = HandlerThread("HyperCamCameraThread").apply { start() }
             backgroundHandler = Handler(backgroundThread!!.looper)
         }
+        if (imageReaderThread == null) {
+            imageReaderThread = HandlerThread("HyperCamImageReaderThread").apply { start() }
+            imageReaderHandler = Handler(imageReaderThread!!.looper)
+        }
     }
 
     private fun stopBackgroundThread() {
         backgroundThread?.quitSafely()
+        imageReaderThread?.quitSafely()
         try {
             backgroundThread?.join(1000)
+            imageReaderThread?.join(1000)
         } catch (e: InterruptedException) {
             Log.w(TAG, "Background thread join interrupted", e)
         } finally {
             backgroundThread = null
             backgroundHandler = null
+            imageReaderThread = null
+            imageReaderHandler = null
         }
     }
 }

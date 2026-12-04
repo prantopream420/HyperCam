@@ -2,14 +2,17 @@
 
 package com.hypercam.camera
 
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.os.Build
 import android.util.Range
+import android.util.Rational
 import android.util.Size
 import android.util.SizeF
+import kotlin.math.roundToInt
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Camera mode
@@ -235,6 +238,7 @@ data class CameraInfo(
     val isoRange: Range<Int> = Range(100, 3200),
     val exposureRange: Range<Long> = Range(10_000L, 1_000_000_000L),
     val aeCompensationRange: Range<Int> = Range(-12, 12),
+    val aeCompensationStep: Float = 1f / 3f,
     val minFocusDistance: Float = 10f,
     val minZoom: Float = 1f,
     val maxZoom: Float = 1f,
@@ -244,6 +248,14 @@ data class CameraInfo(
     val supportsHdrScene: Boolean = false,
     val hardwareLevel: Int = CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY,
     val capabilities: Set<Int> = emptySet(),
+    val availableAeModes: Set<Int> = emptySet(),
+    val availableAfModes: Set<Int> = emptySet(),
+    val availableEdgeModes: Set<Int> = emptySet(),
+    val availableNoiseReductionModes: Set<Int> = emptySet(),
+    val availableTonemapModes: Set<Int> = emptySet(),
+    val activeArraySize: Rect? = null,
+    val maxAfRegions: Int = 0,
+    val maxAeRegions: Int = 0,
     val supportedSizes: List<Size> = emptyList(),
     val supportedPreviewSizes: List<Size> = emptyList(),
     val supportedVideoSizes: List<Size> = emptyList()
@@ -267,6 +279,18 @@ data class CameraInfo(
     /** `true` when the camera is the front (selfie) lens. */
     val isFrontCamera: Boolean
         get() = lensFacing == CameraCharacteristics.LENS_FACING_FRONT
+
+    /** `true` when the lens has fixed focus (e.g. many front cameras). */
+    val isFixedFocus: Boolean
+        get() = minFocusDistance <= 0f ||
+            (availableAfModes.isNotEmpty() && availableAfModes.none { it != CameraMetadata.CONTROL_AF_MODE_OFF })
+
+    /** Convert an EV stop delta (e.g. -1.5f) into HAL compensation steps, clamped to [aeCompensationRange]. */
+    fun evToCompensationSteps(evDelta: Float): Int {
+        val step = if (aeCompensationStep > 0.01f) aeCompensationStep else (1f / 3f)
+        val raw = (evDelta / step).roundToInt()
+        return raw.coerceIn(aeCompensationRange.lower, aeCompensationRange.upper)
+    }
 
     // FloatArray does not participate in data-class equals/hashCode by default.
     override fun equals(other: Any?): Boolean {
@@ -327,6 +351,13 @@ data class CameraInfo(
             val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: intArrayOf()
             val videoStabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES) ?: intArrayOf()
             val sceneModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES) ?: intArrayOf()
+            val aeModes = (chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES) ?: intArrayOf()).toSet()
+            val afModes = (chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()).toSet()
+            val edgeModes = (chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: intArrayOf()).toSet()
+            val nrModes = (chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: intArrayOf()).toSet()
+            val tonemapModes = (chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: intArrayOf()).toSet()
+            val aeStepRational: Rational? = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
+            val aeStep = aeStepRational?.toFloat()?.takeIf { it > 0.01f } ?: (1f / 3f)
 
             val stdSizes = configMap?.getOutputSizes(android.graphics.ImageFormat.JPEG)?.toList() ?: emptyList()
             val hiResSizes = configMap?.getHighResolutionOutputSizes(android.graphics.ImageFormat.JPEG)?.toList() ?: emptyList()
@@ -348,6 +379,7 @@ data class CameraInfo(
                     ?: Range(10_000L, 1_000_000_000L),
                 aeCompensationRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
                     ?: Range(-12, 12),
+                aeCompensationStep = aeStep,
                 minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
                     ?: 10f,
                 minZoom = minZ,
@@ -360,6 +392,14 @@ data class CameraInfo(
                     ?: CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY,
                 capabilities = (chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
                     ?: intArrayOf()).toSet(),
+                availableAeModes = aeModes,
+                availableAfModes = afModes,
+                availableEdgeModes = edgeModes,
+                availableNoiseReductionModes = nrModes,
+                availableTonemapModes = tonemapModes,
+                activeArraySize = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
+                maxAfRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0,
+                maxAeRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0,
                 supportedSizes = allJpegSizes,
                 supportedPreviewSizes = configMap
                     ?.getOutputSizes(SurfaceTexture::class.java)
